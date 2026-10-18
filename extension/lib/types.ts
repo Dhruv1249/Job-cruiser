@@ -64,6 +64,7 @@ export interface QuickFillProfile {
 export interface ExtensionConfig {
   mode: 'local' | 'connected';
   backendUrl: string;
+  webPortalUrl?: string;
   apiSecret: string;
   lastSyncedAt?: number;
   skillsDefaultMode: 'cycle_one_by_one' | 'dump_all';
@@ -116,7 +117,12 @@ export type ExtensionMessage =
   | {
       action: 'INJECT_AT_CURSOR';
       payload: { text: string };
-    };
+    }
+  | {
+      action: 'SIDEPANEL_VISIBILITY_CHANGED';
+      payload: { isOpen: boolean };
+    }
+  | { action: 'CHECK_SIDEPANEL_OPEN' };
 
 /**
  * Supported autocomplete suggestion action types.

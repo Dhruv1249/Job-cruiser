@@ -24,6 +24,7 @@ export class FocusMonitor {
   private boundFocusInHandler: ((event: FocusEvent) => void) | null = null;
   private mutationObserver: MutationObserver | null = null;
   private isRunning: boolean = false;
+  private isSidepanelOpen: boolean = true;
 
   /**
    * Initializes a new instance of FocusMonitor with profile data, services, and configuration.
@@ -127,8 +128,28 @@ export class FocusMonitor {
     this.configuration = updatedConfiguration;
   }
 
+  /**
+   * Sets whether the extension side panel is currently open.
+   * When closed, autocomplete overlays are suppressed and any visible overlay is hidden.
+   *
+   * @param isOpen - Flag indicating whether the side panel is open.
+   */
+  public setSidepanelOpen(isOpen: boolean): void {
+    this.isSidepanelOpen = isOpen;
+    if (!isOpen) {
+      this.overlay.hide();
+    }
+  }
+
+  /**
+   * Retrieves whether the extension side panel is currently open.
+   */
+  public getSidepanelOpen(): boolean {
+    return this.isSidepanelOpen;
+  }
+
   private handleFocusIn(event: FocusEvent): void {
-    if (this.configuration.isEnabled === false) {
+    if (this.configuration.isEnabled === false || !this.isSidepanelOpen) {
       return;
     }
 

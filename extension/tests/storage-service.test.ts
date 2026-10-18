@@ -174,6 +174,7 @@ describe('StorageService', () => {
       const updatedConfiguration: ExtensionConfig = {
         mode: 'connected',
         backendUrl: 'https://jobcruiser.internal',
+        webPortalUrl: 'https://jobcruiser.internal/portal',
         apiSecret: 'secret-token-key',
         skillsDefaultMode: 'dump_all',
         lastSyncedAt: 1700000000000,
@@ -359,17 +360,27 @@ describe('StorageService', () => {
   });
 
   describe('loginWithCredentials', () => {
+    it('returns an error when backendUrl is empty', async () => {
+      const outcome = await service.loginWithCredentials(
+        'grace@example.com',
+        'secret',
+        '',
+      );
+      expect(outcome.success).toBe(false);
+      expect(outcome.error).toBe('Backend URL is required');
+    });
+
     it('returns an error when email or password is empty', async () => {
       const outcome = await service.loginWithCredentials(
         '',
         'secret',
-        'https://job-cruiser-backend.duckdns.org',
+        'https://api.example.com',
       );
       expect(outcome.success).toBe(false);
       expect(outcome.error).toBe('Email and password are required');
     });
 
-    it('resolves web portal URL to DuckDNS backend and calls /api/login', async () => {
+    it('calls /api/login on the provided backend URL and saves token', async () => {
       const mockFetch = vi.fn().mockImplementation(async (url: string) => {
         if (url.includes('/api/login')) {
           return {
@@ -392,12 +403,12 @@ describe('StorageService', () => {
       const outcome = await service.loginWithCredentials(
         'grace@example.com',
         'superpassword',
-        'https://divine-beanbag-468110-v1.web.app/',
+        'https://api.example.com/',
       );
 
       expect(outcome.success).toBe(true);
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://job-cruiser-backend.duckdns.org/api/login',
+        'https://api.example.com/api/login',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({
@@ -410,9 +421,7 @@ describe('StorageService', () => {
       const savedConfig = await service.getConfig();
       expect(savedConfig.mode).toBe('connected');
       expect(savedConfig.apiSecret).toBe('mock-jwt-session-token');
-      expect(savedConfig.backendUrl).toBe(
-        'https://job-cruiser-backend.duckdns.org',
-      );
+      expect(savedConfig.backendUrl).toBe('https://api.example.com');
     });
 
     it('returns server error message upon invalid credentials', async () => {
@@ -426,7 +435,7 @@ describe('StorageService', () => {
       const outcome = await service.loginWithCredentials(
         'wrong@example.com',
         'wrongpassword',
-        'https://job-cruiser-backend.duckdns.org',
+        'https://api.example.com',
       );
 
       expect(outcome.success).toBe(false);

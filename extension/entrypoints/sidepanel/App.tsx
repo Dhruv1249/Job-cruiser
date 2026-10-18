@@ -2,10 +2,8 @@ import { JSX, render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import browser from 'webextension-polyfill';
 import {
-  DEFAULT_BACKEND_URL,
   DEFAULT_CONFIGURATION,
   DEFAULT_PROFILE,
-  DEFAULT_WEB_PORTAL_URL,
   resolveBackendUrl,
 } from '../../lib/storage-service';
 import {
@@ -161,7 +159,8 @@ export function App(): JSX.Element {
 
     if (
       currentConfiguration.mode !== 'connected' ||
-      !currentConfiguration.apiSecret?.trim()
+      !currentConfiguration.apiSecret?.trim() ||
+      Boolean(currentConfiguration.isSessionExpired)
     ) {
       try {
         const detectResult = (await browser.runtime.sendMessage({
@@ -172,8 +171,8 @@ export function App(): JSX.Element {
             action: 'GET_CONFIG',
           })) as ExtensionConfig | undefined;
           if (autoConfig) {
-            currentConfiguration = autoConfig;
-            setConfiguration(autoConfig);
+            currentConfiguration = { ...autoConfig, isSessionExpired: false };
+            setConfiguration(currentConfiguration);
           }
         }
       } catch {
@@ -211,14 +210,21 @@ export function App(): JSX.Element {
       return;
     }
 
-    const trimmedUrl = configuration.backendUrl.trim();
-    const targetWebUrl = trimmedUrl.includes('web.app')
-      ? trimmedUrl
-      : DEFAULT_WEB_PORTAL_URL;
+    const trimmedUrl = (
+      configuration.webPortalUrl?.trim() || configuration.backendUrl.trim()
+    );
+    if (!trimmedUrl) {
+      setActiveTab('settings');
+      displayNotification(
+        'Please enter your Job Cruiser Web Portal URL in Settings first.',
+        'error',
+      );
+      return;
+    }
 
-    void browser.tabs.create({ url: targetWebUrl });
+    void browser.tabs.create({ url: trimmedUrl });
     displayNotification(
-      'Opening Job Cruiser Web Portal. Once signed in, Quick Fill connects automatically!',
+      'Opening Job Cruiser. Once signed in, Quick Fill connects automatically!',
       'success',
     );
   };
@@ -251,14 +257,86 @@ export function App(): JSX.Element {
   }, [loadInitialData, displayNotification]);
 
   useEffect(() => {
+    let sidepanelPort: browser.Runtime.Port | null = null;
+    try {
+      sidepanelPort = browser.runtime.connect({ name: 'sidepanel-connection' });
+    } catch {
+      sidepanelPort = null;
+    }
+    return () => {
+      if (sidepanelPort) {
+        try {
+          sidepanelPort.disconnect();
+        } catch {
+          return;
+        }
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let isCancelled = false;
+
     void (async () => {
       await loadInitialData();
-      const config = (await browser.runtime.sendMessage({ action: 'GET_CONFIG' })) as ExtensionConfig | undefined;
-      if (config && config.mode === 'connected' && config.backendUrl && config.apiSecret) {
+      const initialConfig = (await browser.runtime.sendMessage({
+        action: 'GET_CONFIG',
+      })) as ExtensionConfig | undefined;
+
+      const isConnected =
+        initialConfig &&
+        initialConfig.mode === 'connected' &&
+        Boolean(initialConfig.apiSecret?.trim()) &&
+        !initialConfig.isSessionExpired;
+
+      if (isConnected) {
         void handleSyncFromBackend();
+        return;
+      }
+
+      const retryDelays = [0, 800, 1600, 2400];
+      for (const delay of retryDelays) {
+        if (isCancelled) {
+          break;
+        }
+        if (delay > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          if (isCancelled) {
+            break;
+          }
+        }
+
+        try {
+          const detectOutcome = (await browser.runtime.sendMessage({
+            action: 'DETECT_WEB_SESSION',
+          })) as { success?: boolean; token?: string } | undefined;
+
+          if (detectOutcome?.success) {
+            if (isCancelled) {
+              break;
+            }
+            await loadInitialData();
+            setConfiguration((previous) => ({
+              ...previous,
+              isSessionExpired: false,
+            }));
+            displayNotification(
+              'Connected and synced automatically from web session!',
+              'success',
+            );
+            void handleSyncFromBackend();
+            break;
+          }
+        } catch {
+          continue;
+        }
       }
     })();
-  }, [loadInitialData, handleSyncFromBackend]);
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [loadInitialData, handleSyncFromBackend, displayNotification]);
 
   useEffect(() => {
     let lastHandledToken = '';
@@ -1946,16 +2024,29 @@ function ConnectionSettings({
   const [showManualToken, setShowManualToken] = useState<boolean>(false);
   const [showSecretText, setShowSecretText] = useState<boolean>(false);
 
+  const isSessionExpired = Boolean(configuration.isSessionExpired);
   const isActuallyConnected =
-    configuration.mode === 'connected' && Boolean(configuration.apiSecret?.trim());
+    configuration.mode === 'connected' &&
+    Boolean(configuration.apiSecret?.trim()) &&
+    !isSessionExpired;
 
-  let backendHostname = 'DuckDNS Cloud API';
+  let displayHostname = '';
   try {
-    const target = resolveBackendUrl(configuration.backendUrl);
-    backendHostname = new URL(target).hostname;
+    const target =
+      resolveBackendUrl(configuration.backendUrl) ||
+      configuration.webPortalUrl?.trim() ||
+      '';
+    displayHostname = target ? new URL(target).hostname : '';
   } catch {
-    backendHostname = 'Live API';
+    displayHostname = '';
   }
+
+  const handleWebPortalUrlChange = (value: string) => {
+    onConfigurationChange({
+      ...configuration,
+      webPortalUrl: value,
+    });
+  };
 
   const handleBackendUrlChange = (value: string) => {
     onConfigurationChange({
@@ -1976,11 +2067,19 @@ function ConnectionSettings({
       ...configuration,
       mode: 'local',
       apiSecret: '',
+      isSessionExpired: false,
     });
     onNotification('Disconnected (switched to Local Vault)', 'success');
   };
 
   const handleLoginWithCredentials = async () => {
+    const targetBackend = (
+      configuration.backendUrl.trim() || configuration.webPortalUrl?.trim() || ''
+    );
+    if (!targetBackend) {
+      onNotification('Please enter your Job Cruiser URL above first', 'error');
+      return;
+    }
     if (!email.trim() || !password.trim()) {
       onNotification('Please enter both Email and Password', 'error');
       return;
@@ -1993,7 +2092,7 @@ function ConnectionSettings({
         payload: {
           email: email.trim(),
           password: password,
-          backendUrl: configuration.backendUrl.trim() || DEFAULT_BACKEND_URL,
+          backendUrl: targetBackend,
         },
       })) as { success: boolean; error?: string } | undefined;
 
@@ -2029,14 +2128,20 @@ function ConnectionSettings({
       return;
     }
 
-    const trimmedUrl = configuration.backendUrl.trim();
-    const targetWebUrl = trimmedUrl.includes('web.app')
-      ? trimmedUrl
-      : DEFAULT_WEB_PORTAL_URL;
+    const trimmedUrl = (
+      configuration.webPortalUrl?.trim() || configuration.backendUrl.trim()
+    );
+    if (!trimmedUrl) {
+      onNotification(
+        'Please enter your Job Cruiser Web Portal URL above first.',
+        'error',
+      );
+      return;
+    }
 
-    void browser.tabs.create({ url: targetWebUrl });
+    void browser.tabs.create({ url: trimmedUrl });
     onNotification(
-      'Opening Job Cruiser Web. Sign in with Google — Quick Fill connects automatically!',
+      'Opening Job Cruiser. Sign in to connect Quick Fill automatically!',
       'success',
     );
   };
@@ -2053,15 +2158,88 @@ function ConnectionSettings({
           <span
             style={{
               ...statusBadgeStyle,
-              backgroundColor: isActuallyConnected ? '#10B98115' : '#F2F4F6',
-              color: isActuallyConnected ? '#059669' : '#515F74',
-              borderColor: isActuallyConnected ? '#10B98140' : '#C6C6CD',
+              backgroundColor: isActuallyConnected
+                ? '#10B98115'
+                : isSessionExpired
+                  ? '#FEF2F2'
+                  : '#F2F4F6',
+              color: isActuallyConnected
+                ? '#059669'
+                : isSessionExpired
+                  ? '#DC2626'
+                  : '#515F74',
+              borderColor: isActuallyConnected
+                ? '#10B98140'
+                : isSessionExpired
+                  ? '#FCA5A5'
+                  : '#C6C6CD',
             }}
           >
             {isActuallyConnected
-              ? `Connected to ${backendHostname}`
-              : 'Local Vault (Not Connected)'}
+              ? `Connected${displayHostname ? ` to ${displayHostname}` : ''}`
+              : isSessionExpired
+                ? 'Session Expired (Re-login required)'
+                : 'Local Vault (Not Connected)'}
           </span>
+        </div>
+      </div>
+
+      {isSessionExpired && (
+        <div
+          style={{
+            ...cardContainerStyle,
+            backgroundColor: '#FEF2F2',
+            borderColor: '#FCA5A5',
+          }}
+        >
+          <div style={{ fontWeight: 700, fontSize: '13px', color: '#DC2626' }}>
+            Session Expired
+          </div>
+          <p style={{ ...helpTextStyle, color: '#B91C1C' }}>
+            Your login session has expired. Please sign in below using your web portal or account credentials to restore synchronization.
+          </p>
+        </div>
+      )}
+
+      <div style={cardContainerStyle}>
+        <div
+          style={{
+            fontWeight: 700,
+            fontSize: '13px',
+            color: '#191C1E',
+          }}
+        >
+          Deployment Endpoints
+        </div>
+
+        <label style={fieldLabelStyle}>Job Cruiser Web Portal URL</label>
+        <input
+          type="text"
+          value={configuration.webPortalUrl ?? ''}
+          onInput={(e) =>
+            handleWebPortalUrlChange((e.target as HTMLInputElement).value)
+          }
+          placeholder=""
+          style={textInputStyle}
+        />
+        <p style={helpTextStyle}>
+          Your web portal address. Required for Google Single Sign-On and automatic session detection.
+        </p>
+
+        <div style={{ marginTop: '4px' }}>
+          <label style={fieldLabelStyle}>Job Cruiser Backend API URL (Optional)</label>
+          <input
+            type="text"
+            value={configuration.backendUrl}
+            onInput={(e) =>
+              handleBackendUrlChange((e.target as HTMLInputElement).value)
+            }
+            placeholder=""
+            style={textInputStyle}
+          />
+          <p style={helpTextStyle}>
+            Direct API endpoint. Only needed if your backend API is hosted on a different domain or port from your web portal.
+          </p>
         </div>
       </div>
 
@@ -2110,6 +2288,13 @@ function ConnectionSettings({
               </button>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={handleDisconnect}
+            style={{ ...linkToggleButtonStyle, marginTop: '4px' }}
+          >
+            Need to sign in with a different account? Click to disconnect and switch accounts.
+          </button>
         </div>
       ) : (
         <>
@@ -2171,79 +2356,62 @@ function ConnectionSettings({
               </button>
             </div>
           </div>
-        </>
-      )}
 
-      <div style={cardContainerStyle}>
-        <label style={fieldLabelStyle}>Job Cruiser Backend URL</label>
-        <input
-          type="text"
-          value={configuration.backendUrl}
-          onInput={(e) =>
-            handleBackendUrlChange((e.target as HTMLInputElement).value)
-          }
-          placeholder="https://job-cruiser-backend.duckdns.org"
-          style={textInputStyle}
-        />
-        <p style={helpTextStyle}>
-          Backend API endpoint. If you enter divine-beanbag-468110-v1.web.app, Quick Fill automatically connects to the backend API.
-        </p>
-      </div>
+          <div style={{ marginTop: '4px' }}>
+            <button
+              type="button"
+              onClick={() => setShowManualToken(!showManualToken)}
+              style={linkToggleButtonStyle}
+            >
+              {showManualToken
+                ? 'Hide manual token'
+                : 'Advanced: Paste Bearer Token manually'}
+            </button>
 
-      {!isActuallyConnected && (
-        <div style={{ marginTop: '4px' }}>
-          <button
-            type="button"
-            onClick={() => setShowManualToken(!showManualToken)}
-            style={linkToggleButtonStyle}
-          >
-            {showManualToken
-              ? 'Hide manual token'
-              : 'Advanced: Paste Bearer Token manually'}
-          </button>
-
-          {showManualToken && (
-            <div style={{ ...cardContainerStyle, marginTop: '8px' }}>
-              <label style={fieldLabelStyle}>Manual Bearer Token</label>
-              <div style={passwordInputContainerStyle}>
-                <input
-                  type={showSecretText ? 'text' : 'password'}
-                  value={configuration.apiSecret}
-                  onInput={(e) =>
-                    handleApiSecretChange((e.target as HTMLInputElement).value)
-                  }
-                  placeholder="Paste JWT token string"
-                  style={textInputStyle}
-                />
+            {showManualToken && (
+              <div style={{ ...cardContainerStyle, marginTop: '8px' }}>
+                <label style={fieldLabelStyle}>Manual Bearer Token</label>
+                <div style={passwordInputContainerStyle}>
+                  <input
+                    type={showSecretText ? 'text' : 'password'}
+                    value={configuration.apiSecret}
+                    onInput={(e) =>
+                      handleApiSecretChange((e.target as HTMLInputElement).value)
+                    }
+                    placeholder="Paste JWT token string"
+                    style={textInputStyle}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSecretText(!showSecretText)}
+                    style={passwordVisibilityButtonStyle}
+                  >
+                    {showSecretText ? 'Hide' : 'Show'}
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setShowSecretText(!showSecretText)}
-                  style={passwordVisibilityButtonStyle}
+                  disabled={isSyncing}
+                  onClick={async () => {
+                    onConfigurationChange({
+                      ...configuration,
+                      mode: 'connected',
+                      isSessionExpired: false,
+                    });
+                    await onSyncFromBackend();
+                  }}
+                  style={{
+                    ...secondaryButtonStyle,
+                    marginTop: '8px',
+                    width: '100%',
+                  }}
                 >
-                  {showSecretText ? 'Hide' : 'Show'}
+                  {isSyncing ? 'Connecting & Syncing...' : 'Connect with Token'}
                 </button>
               </div>
-              <button
-                type="button"
-                disabled={isSyncing}
-                onClick={async () => {
-                  onConfigurationChange({
-                    ...configuration,
-                    mode: 'connected',
-                  });
-                  await onSyncFromBackend();
-                }}
-                style={{
-                  ...secondaryButtonStyle,
-                  marginTop: '8px',
-                  width: '100%',
-                }}
-              >
-                {isSyncing ? 'Connecting & Syncing...' : 'Connect with Token'}
-              </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        </>
       )}
     </div>
   );

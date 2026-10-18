@@ -277,4 +277,60 @@ describe('FocusMonitor', () => {
 
     focusMonitor.stop();
   });
+
+  it('suppresses autocomplete overlay when sidepanel is closed', () => {
+    focusMonitor.start();
+    focusMonitor.setSidepanelOpen(false);
+
+    const inputElement = document.createElement('input');
+    inputElement.name = 'email';
+    document.body.appendChild(inputElement);
+
+    const overlayShowSpy = vi.spyOn(overlay, 'show');
+
+    inputElement.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+
+    expect(overlayShowSpy).not.toHaveBeenCalled();
+
+    focusMonitor.stop();
+  });
+
+  it('hides active overlay immediately when sidepanel closes', () => {
+    focusMonitor.start();
+
+    const inputElement = document.createElement('input');
+    inputElement.name = 'email';
+    document.body.appendChild(inputElement);
+
+    const overlayHideSpy = vi.spyOn(overlay, 'hide');
+
+    inputElement.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+
+    focusMonitor.setSidepanelOpen(false);
+
+    expect(overlayHideSpy).toHaveBeenCalled();
+
+    focusMonitor.stop();
+  });
+
+  it('allows autocomplete overlay when sidepanel is reopened', () => {
+    focusMonitor.start();
+    focusMonitor.setSidepanelOpen(false);
+
+    const inputElement = document.createElement('input');
+    inputElement.name = 'email';
+    document.body.appendChild(inputElement);
+
+    const overlayShowSpy = vi.spyOn(overlay, 'show');
+
+    inputElement.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(overlayShowSpy).not.toHaveBeenCalled();
+
+    focusMonitor.setSidepanelOpen(true);
+
+    inputElement.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(overlayShowSpy).toHaveBeenCalledTimes(1);
+
+    focusMonitor.stop();
+  });
 });

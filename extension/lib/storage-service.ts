@@ -43,12 +43,12 @@ export const DEFAULT_PROFILE: QuickFillProfile = {
 /**
  * Default production backend URL providing authentication and user preference endpoints.
  */
-export const DEFAULT_BACKEND_URL = 'https://job-cruiser-backend.duckdns.org';
+export const DEFAULT_BACKEND_URL = '';
 
 /**
  * Default production web portal hosting the Flutter user interface.
  */
-export const DEFAULT_WEB_PORTAL_URL = 'https://divine-beanbag-468110-v1.web.app';
+export const DEFAULT_WEB_PORTAL_URL = '';
 
 /**
  * Normalizes user-supplied endpoints, resolving web application portals to the backend API.
@@ -56,21 +56,9 @@ export const DEFAULT_WEB_PORTAL_URL = 'https://divine-beanbag-468110-v1.web.app'
 export function resolveBackendUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
-    return DEFAULT_BACKEND_URL;
+    return '';
   }
-  const cleanUrl = trimmed.replace(/\/+$/, '').replace(/\/api$/, '');
-  try {
-    const parsed = new URL(cleanUrl);
-    if (
-      parsed.hostname.includes('web.app') ||
-      parsed.hostname.includes('firebaseapp.com')
-    ) {
-      return DEFAULT_BACKEND_URL;
-    }
-  } catch {
-    return cleanUrl;
-  }
-  return cleanUrl;
+  return trimmed.replace(/\/+$/, '').replace(/\/api$/, '');
 }
 
 /**
@@ -78,7 +66,8 @@ export function resolveBackendUrl(rawUrl: string): string {
  */
 export const DEFAULT_CONFIGURATION: ExtensionConfig = {
   mode: 'local',
-  backendUrl: DEFAULT_BACKEND_URL,
+  backendUrl: '',
+  webPortalUrl: '',
   apiSecret: '',
   skillsDefaultMode: 'cycle_one_by_one',
 };
@@ -376,6 +365,9 @@ export class StorageService {
     password: string,
     backendUrl: string,
   ): Promise<{ success: boolean; error?: string }> {
+    if (!backendUrl || !backendUrl.trim()) {
+      return { success: false, error: 'Backend URL is required' };
+    }
     if (!email.trim() || !password.trim()) {
       return { success: false, error: 'Email and password are required' };
     }

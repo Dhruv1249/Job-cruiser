@@ -111,6 +111,14 @@ export default defineContentScript({
       skillsInjector,
     );
 
+    try {
+      const sidepanelStore = await browser.storage.local.get('is_sidepanel_open');
+      const isInitialOpen = Boolean(sidepanelStore['is_sidepanel_open']);
+      focusMonitor.setSidepanelOpen(isInitialOpen);
+    } catch {
+      focusMonitor.setSidepanelOpen(false);
+    }
+
     focusMonitor.start();
 
     if (isJobCruiserPortal(window.location.href)) {
@@ -155,6 +163,11 @@ export default defineContentScript({
 
     browser.runtime.onMessage.addListener(async (message: unknown) => {
       const extensionMessage = message as ExtensionMessage;
+      if (extensionMessage.action === 'SIDEPANEL_VISIBILITY_CHANGED') {
+        const isOpen = Boolean(extensionMessage.payload?.isOpen);
+        focusMonitor.setSidepanelOpen(isOpen);
+        return { success: true };
+      }
       if (extensionMessage.action === 'REQUEST_WEB_TOKEN') {
         const detectedToken = await scanWindowForAuthToken();
         return { token: detectedToken };
@@ -196,6 +209,12 @@ export default defineContentScript({
 
     browser.storage.onChanged.addListener((changes, areaName) => {
       if (areaName === 'local') {
+        const sidepanelChange = changes['is_sidepanel_open'];
+        if (sidepanelChange) {
+          const isOpen = Boolean(sidepanelChange.newValue);
+          focusMonitor.setSidepanelOpen(isOpen);
+        }
+
         const profileChange = changes[PROFILE_STORAGE_KEY];
         if (profileChange && profileChange.newValue) {
           focusMonitor.stop();

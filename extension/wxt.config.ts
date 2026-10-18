@@ -21,6 +21,15 @@ export default defineConfig({
     action: {
       default_title: 'Job Cruiser Quick Fill',
     },
+    commands: {
+      _execute_action: {
+        suggested_key: {
+          default: 'Alt+Shift+J',
+          mac: 'Alt+Shift+J',
+        },
+        description: 'Open Job Cruiser Quick Fill',
+      },
+    },
     host_permissions: [
       '*://*.greenhouse.io/*',
       '*://*.lever.co/*',
@@ -39,8 +48,11 @@ export default defineConfig({
         },
       },
     },
-    content_security_policy: {
-      extension_pages: "script-src 'self'; credentials-delegation 'none'; object-src 'self';",
-    },
+    content_security_policy:
+      browser === 'firefox'
+        ? "script-src 'self'; object-src 'self';"
+        : {
+            extension_pages: "script-src 'self'; object-src 'self';",
+          },
   }),
 });

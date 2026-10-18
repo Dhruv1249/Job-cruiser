@@ -20,6 +20,48 @@ export default defineBackground(() => {
  * Configures Chrome side panel to automatically open when the extension action icon is clicked.
  */
 function setupSidePanelBehavior(): void {
+  void browser.storage.local.set({ is_sidepanel_open: false });
+
+  let activeSidepanelCount = 0;
+
+  const broadcastSidepanelState = async (isOpen: boolean) => {
+    try {
+      await browser.storage.local.set({ is_sidepanel_open: isOpen });
+    } catch {
+      return;
+    }
+
+    try {
+      const tabs = await browser.tabs.query({});
+      for (const tab of tabs) {
+        if (tab.id) {
+          browser.tabs
+            .sendMessage(tab.id, {
+              action: 'SIDEPANEL_VISIBILITY_CHANGED',
+              payload: { isOpen },
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {
+      return;
+    }
+  };
+
+  browser.runtime.onConnect.addListener((port) => {
+    if (port.name === 'sidepanel-connection') {
+      activeSidepanelCount += 1;
+      void broadcastSidepanelState(true);
+
+      port.onDisconnect.addListener(() => {
+        activeSidepanelCount = Math.max(0, activeSidepanelCount - 1);
+        if (activeSidepanelCount === 0) {
+          void broadcastSidepanelState(false);
+        }
+      });
+    }
+  });
+
   const chromeGlobal = (
     globalThis as unknown as {
       chrome?: {
@@ -63,11 +105,33 @@ function setupSidePanelBehavior(): void {
         addListener: (callback: () => void) => void;
       };
     };
+    commands?: {
+      onCommand?: {
+        addListener: (callback: (command: string) => void) => void;
+      };
+    };
   };
 
   if (browserAny?.browserAction?.onClicked && browserAny?.sidebarAction?.open) {
     browserAny.browserAction.onClicked.addListener(() => {
       browserAny.sidebarAction?.open?.().catch(() => {});
+    });
+  }
+
+  if (browserAny?.commands?.onCommand) {
+    browserAny.commands.onCommand.addListener(async (commandName) => {
+      if (commandName === '_execute_action') {
+        try {
+          const currentWindow = await browser.windows.getCurrent();
+          if (currentWindow.id && chromeGlobal?.sidePanel?.open) {
+            await chromeGlobal.sidePanel.open({ windowId: currentWindow.id });
+          } else if (browserAny?.sidebarAction?.open) {
+            await browserAny.sidebarAction.open();
+          }
+        } catch {
+          return;
+        }
+      }
     });
   }
 }
@@ -122,6 +186,7 @@ function setupMessageListeners(): void {
           mode: 'connected',
           backendUrl: resolveBackendUrl(currentConfig.backendUrl),
           apiSecret: receivedToken,
+          isSessionExpired: false,
         };
         await storageService.saveConfig(updatedConfig);
         const syncResult = await storageService.syncFromBackend();
@@ -138,9 +203,41 @@ function setupMessageListeners(): void {
 
       case 'DETECT_WEB_SESSION': {
         try {
+          const activeConfiguration = await storageService.getConfig();
+          const configuredPortalUrl = activeConfiguration.webPortalUrl?.trim() || '';
+          const configuredBackendUrl = activeConfiguration.backendUrl?.trim() || '';
+
           const matchingTabs = await browser.tabs.query({});
           for (const tab of matchingTabs) {
-            if (tab.id && tab.url && isJobCruiserPortal(tab.url)) {
+            let isTargetTab = false;
+            if (tab.url) {
+              if (isJobCruiserPortal(tab.url)) {
+                isTargetTab = true;
+              } else if (configuredPortalUrl) {
+                try {
+                  const portalHost = new URL(configuredPortalUrl).hostname.toLowerCase();
+                  const tabHost = new URL(tab.url).hostname.toLowerCase();
+                  if (portalHost && tabHost === portalHost) {
+                    isTargetTab = true;
+                  }
+                } catch {
+                  isTargetTab = false;
+                }
+              }
+              if (!isTargetTab && configuredBackendUrl) {
+                try {
+                  const backendHost = new URL(configuredBackendUrl).hostname.toLowerCase();
+                  const tabHost = new URL(tab.url).hostname.toLowerCase();
+                  if (backendHost && tabHost === backendHost) {
+                    isTargetTab = true;
+                  }
+                } catch {
+                  isTargetTab = false;
+                }
+              }
+            }
+
+            if (tab.id && isTargetTab) {
               let extractedToken: string | null = null;
 
               try {
@@ -281,6 +378,7 @@ function setupMessageListeners(): void {
                   mode: 'connected',
                   backendUrl: resolveBackendUrl(currentConfig.backendUrl),
                   apiSecret: extractedToken.trim(),
+                  isSessionExpired: false,
                 };
                 await storageService.saveConfig(updatedConfig);
                 await storageService.syncFromBackend();
@@ -300,6 +398,11 @@ function setupMessageListeners(): void {
               : 'Failed querying browser tabs';
           return { success: false, error: failureMessage };
         }
+      }
+
+      case 'CHECK_SIDEPANEL_OPEN': {
+        const sidepanelStore = await browser.storage.local.get('is_sidepanel_open');
+        return { isOpen: Boolean(sidepanelStore['is_sidepanel_open']) };
       }
 
       case 'GET_SKILLS': {
