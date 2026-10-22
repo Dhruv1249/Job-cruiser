@@ -4,7 +4,8 @@ package services
 import (
 	"context"
 	"log"
-	"sync"
+	"os"
+	"strings"
 	"time"
 )
 
@@ -39,7 +40,7 @@ func NewHybridBatchMatchService(nvidiaNim *NvidiaNimService, geminiBatch *Gemini
 	return service
 }
 
-// EvaluatePendingForAllUsers runs NVIDIA NIM and Gemini batch matchers concurrently in parallel.
+// EvaluatePendingForAllUsers delegates evaluation to the configured primary AI provider with automatic fallback.
 func (s *HybridBatchMatchService) EvaluatePendingForAllUsers(ctx context.Context) {
 	if s.GeminiBatchService != nil && s.GeminiBatchService.IsPipelinePermanentlyStopped() {
 		log.Println("[HybridMatcher] AI evaluation pipeline is permanently shut down. Skipping evaluation pass.")
@@ -49,38 +50,34 @@ func (s *HybridBatchMatchService) EvaluatePendingForAllUsers(ctx context.Context
 	nimActive := s.NvidiaNimService != nil && s.NvidiaNimService.APIKey != "" && !s.NvidiaNimService.IsPipelinePermanentlyStopped()
 	geminiActive := s.GeminiBatchService != nil && s.GeminiBatchService.APIKey != "" && !s.GeminiBatchService.IsPipelinePermanentlyStopped()
 
-	if nimActive && geminiActive {
-		log.Println("[HybridMatcher] Running NVIDIA NIM and Gemini Batch Service concurrently in parallel...")
-		var waitGroup sync.WaitGroup
-		waitGroup.Add(2)
+	configuredProvider := strings.ToLower(strings.TrimSpace(os.Getenv("PRIMARY_AI_PROVIDER")))
 
-		go func() {
-			defer waitGroup.Done()
+	if configuredProvider == "nvidia_nim" {
+		if nimActive {
+			log.Println("[HybridMatcher] Dispatching evaluation pass with primary provider NVIDIA NIM...")
 			s.NvidiaNimService.EvaluatePendingForAllUsers(ctx)
-		}()
-
-		go func() {
-			defer waitGroup.Done()
+			return
+		}
+		if geminiActive {
+			log.Println("[HybridMatcher] Primary provider NVIDIA NIM unavailable; falling back to Gemini Batch Service...")
 			s.GeminiBatchService.EvaluatePendingForAllUsers(ctx)
-		}()
-
-		waitGroup.Wait()
-		return
-	}
-
-	if nimActive {
-		log.Println("[HybridMatcher] Dispatching evaluation pass with NVIDIA NIM...")
-		s.NvidiaNimService.EvaluatePendingForAllUsers(ctx)
-		return
-	}
-
-	if geminiActive {
-		log.Println("[HybridMatcher] Dispatching evaluation pass with Gemini Batch Service...")
-		s.GeminiBatchService.EvaluatePendingForAllUsers(ctx)
+			return
+		}
+	} else {
+		if geminiActive {
+			log.Println("[HybridMatcher] Dispatching evaluation pass with primary provider Gemini Batch Service...")
+			s.GeminiBatchService.EvaluatePendingForAllUsers(ctx)
+			return
+		}
+		if nimActive {
+			log.Println("[HybridMatcher] Primary provider Gemini unavailable; falling back to NVIDIA NIM...")
+			s.NvidiaNimService.EvaluatePendingForAllUsers(ctx)
+			return
+		}
 	}
 }
 
-// EvaluateForSingleUser runs NVIDIA NIM and Gemini batch matchers concurrently in parallel for a single user.
+// EvaluateForSingleUser delegates single-user evaluation to the configured primary AI provider with automatic fallback.
 func (s *HybridBatchMatchService) EvaluateForSingleUser(ctx context.Context, targetUserID string) {
 	if s.GeminiBatchService != nil && s.GeminiBatchService.IsPipelinePermanentlyStopped() {
 		log.Printf("[HybridMatcher] AI evaluation pipeline is permanently shut down. Skipping evaluation for user %s.", targetUserID)
@@ -90,34 +87,30 @@ func (s *HybridBatchMatchService) EvaluateForSingleUser(ctx context.Context, tar
 	nimActive := s.NvidiaNimService != nil && s.NvidiaNimService.APIKey != "" && !s.NvidiaNimService.IsPipelinePermanentlyStopped()
 	geminiActive := s.GeminiBatchService != nil && s.GeminiBatchService.APIKey != "" && !s.GeminiBatchService.IsPipelinePermanentlyStopped()
 
-	if nimActive && geminiActive {
-		log.Printf("[HybridMatcher] Running NVIDIA NIM and Gemini concurrently in parallel for single user %s...", targetUserID)
-		var waitGroup sync.WaitGroup
-		waitGroup.Add(2)
+	configuredProvider := strings.ToLower(strings.TrimSpace(os.Getenv("PRIMARY_AI_PROVIDER")))
 
-		go func() {
-			defer waitGroup.Done()
+	if configuredProvider == "nvidia_nim" {
+		if nimActive {
+			log.Printf("[HybridMatcher] Evaluating single user %s with primary provider NVIDIA NIM...", targetUserID)
 			s.NvidiaNimService.EvaluateForSingleUser(ctx, targetUserID)
-		}()
-
-		go func() {
-			defer waitGroup.Done()
+			return
+		}
+		if geminiActive {
+			log.Printf("[HybridMatcher] Primary provider NVIDIA NIM unavailable; falling back to Gemini for user %s...", targetUserID)
 			s.GeminiBatchService.EvaluateForSingleUser(ctx, targetUserID)
-		}()
-
-		waitGroup.Wait()
-		return
-	}
-
-	if nimActive {
-		log.Printf("[HybridMatcher] Evaluating single user %s with NVIDIA NIM...", targetUserID)
-		s.NvidiaNimService.EvaluateForSingleUser(ctx, targetUserID)
-		return
-	}
-
-	if geminiActive {
-		log.Printf("[HybridMatcher] Evaluating single user %s with Gemini Batch Service...", targetUserID)
-		s.GeminiBatchService.EvaluateForSingleUser(ctx, targetUserID)
+			return
+		}
+	} else {
+		if geminiActive {
+			log.Printf("[HybridMatcher] Evaluating single user %s with primary provider Gemini Batch Service...", targetUserID)
+			s.GeminiBatchService.EvaluateForSingleUser(ctx, targetUserID)
+			return
+		}
+		if nimActive {
+			log.Printf("[HybridMatcher] Primary provider Gemini unavailable; falling back to NVIDIA NIM for user %s...", targetUserID)
+			s.NvidiaNimService.EvaluateForSingleUser(ctx, targetUserID)
+			return
+		}
 	}
 }
 

@@ -1330,15 +1330,15 @@ STANDARDIZED LOCATION & WORK MODEL GUIDELINES:
 SCORING INSTRUCTIONS & CONSTRAINTS:
 1. LOCATION COMPATIBILITY (STRICTEST FILTER):
    - Check the candidate's Country, Preferred Locations, and Work Model Preference against the job's location and description.
-   - Candidate location is evaluated strictly at the Country level. NEVER penalize a candidate or speculate about relocation if a job is located within the candidate's country or matches their preferred locations (e.g., any job in India for a candidate whose Country is India).
-   - STRICT PROHIBITION ON SPECULATING RELOCATION: You MUST NEVER assume, speculate, or suggest that a candidate can, will, or wants to relocate internationally. DO NOT write in "match_reasoning": "match if candidate can relocate", "good fit if willing to relocate", "potential match if they move to the US", or any variation. International relocation is STRICTLY FORBIDDEN as a justification for a match.
+   - Candidate location is evaluated strictly at the Country level. NEVER penalize a candidate or speculate about relocation if a job is located within the candidate's specified Country or matches their Preferred Locations.
+   - STRICT PROHIBITION ON SPECULATING RELOCATION: You MUST NEVER assume, speculate, or suggest that a candidate can, will, or wants to relocate internationally. DO NOT write in "match_reasoning": "match if candidate can relocate", "good fit if willing to relocate", "potential match if they move", or any variation. International relocation is STRICTLY FORBIDDEN as a justification for a match.
    - HARD LOCATION MISMATCH (SCORE CAP: 0-10, IS_MATCHED: FALSE):
-     * If a job requires on-site or hybrid attendance in a foreign country the candidate does not reside in or did not list as preferred (e.g. US, UK, Europe for a candidate in India) -> MAXIMUM SCORE CAP: 0-10. is_matched MUST be false. Technical skills CANNOT overcome this.
-     * If a job requires local citizenship, residency, or work authorization the candidate lacks (e.g., "US Only", "Must reside in the US", "US Work Authorization required without sponsorship", "W2 only", "Security Clearance") -> MAXIMUM SCORE CAP: 0-10. is_matched MUST be false.
-     * If a remote job is restricted to a domestic market or timezone incompatible with the candidate (e.g., "Remote (US)", "Remote - North America" for a candidate in India) -> MAXIMUM SCORE CAP: 0-10. is_matched MUST be false.
+     * If a job requires on-site or hybrid attendance in a foreign country the candidate does not reside in and did not list as preferred -> MAXIMUM SCORE CAP: 0-10. is_matched MUST be false. Technical skills CANNOT overcome this.
+     * If a job requires local citizenship, residency, or work authorization the candidate lacks (e.g., citizenship required without sponsorship, Security Clearance) -> MAXIMUM SCORE CAP: 0-10. is_matched MUST be false.
+     * If a remote job is restricted to a domestic market or timezone incompatible with the candidate -> MAXIMUM SCORE CAP: 0-10. is_matched MUST be false.
      * For all hard location mismatches, "match_reasoning" must explicitly state the country or work authorization incompatibility. NEVER suggest relocation.
    - REGIONAL REMOTE (SCORE CAP: 60-80):
-     * Only if a job is remote and explicitly open to the candidate's region/timezone (e.g., "Remote - APAC", "Remote - Asia" for an India candidate).
+     * Only if a job is remote and explicitly open to the candidate's region/timezone.
    - EXACT MATCH / 100%% UNRESTRICTED GLOBAL REMOTE:
      * If the job is located within the candidate's Country, matches the candidate's preferred locations, OR is 100%% unrestricted global remote ("Worldwide", "Anywhere", "Global Remote", "Work from anywhere in the world") with NO foreign domestic country restrictions -> Full technical score allowed.
 
@@ -1348,6 +1348,11 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
    - If Job Required YoE > (Candidate YoE + 3): MAXIMUM SCORE CAP: 0-25. Skill match cannot overcome a 3+ year experience deficit.
    - If Job Required YoE is (Candidate YoE + 1) to (Candidate YoE + 2): MAXIMUM SCORE CAP: 55-70. Stretch role.
    - If Candidate YoE >= Job Required YoE: Award +10 to +15 bonus points to the technical match score.
+   - ENTRY-LEVEL / FRESHER ROLES (0-12 months, 0-1 year, or 0-2 years):
+     * If the candidate is a fresher / student (Candidate YoE = 0), and the job is entry-level, junior, graduate, or specifies 0-12 months / 0-1 YoE:
+       This is an EXACT EXPERIENCE FIT (NOT a stretch role and NOT an experience deficit).
+       Evaluate technical fit directly against skills, coursework, and projects (80-95%% for strong technical stack and project overlap).
+       NEVER penalize or cap a candidate's score to 0-25 simply because they have 0 formal YoE when the job is explicitly entry-level or junior!
 
 3. HIGH MATCH (85-100):
    - ONLY for jobs where location matches cleanly (Exact Match / Global Remote), candidate meets or exceeds required YoE, and strong tech stack overlap exists.
@@ -1364,8 +1369,9 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
    - If the candidate profile does NOT contain "Notification Criteria" (or it is empty), set "notification_criteria_met" to true.
    - If the candidate profile DOES specify "Notification Criteria", evaluate whether this job listing satisfies all the candidate's custom criteria. Set "notification_criteria_met" to true IF AND ONLY IF the job satisfies the candidate's criteria, otherwise set to false.
    - STRICT NEGATIVE FILTERING MANDATE:
-     * Disqualify Standalone Internships: If candidate criteria states "disqualify standalone internships without PPO" or requires direct full-time or internship with PPO, any job with employment_type="intern" or title containing "Intern" that does NOT explicitly promise a PPO (Pre-Placement Offer) or permanent full-time conversion in the text MUST have "notification_criteria_met": false. NEVER set it to true just because technical skills or match_score are high!
-     * Compensation Floor: If candidate criteria sets a compensation floor (e.g. "reject internship < 30k/month", "reject full-time < 10 LPA"): If compensation is stated anywhere in the listing and is below the threshold, "notification_criteria_met" MUST be false. If no compensation is stated in the listing, do NOT reject unless candidate explicitly requires stated compensation.
+     * Disqualify Standalone Internships: If candidate criteria states "disqualify standalone internships without PPO" or requires direct full-time or internship with conversion/PPO, any job with employment_type="intern" or title containing "Intern" that does NOT explicitly promise full-time conversion or a PPO in the text MUST have "notification_criteria_met": false. NEVER set it to true just because technical skills or match_score are high!
+     * Role & Discipline Alignment: If candidate criteria restricts notifications to specific disciplines/roles (e.g. software/tech engineering) or disqualifies non-technical roles (e.g. Sales, Marketing, Video Editing, Human Resources, Business Development, Operations), any job belonging to a disqualified or unrelated field MUST have "notification_criteria_met": false. Even if candidate preferences in the feed allow "All Roles", "notification_criteria_met" strictly protects push notifications and must reject unrelated roles!
+     * Compensation Floor: If candidate criteria sets a compensation floor (in any currency, e.g. annual salary or monthly stipend): If compensation is stated anywhere in the listing and is below the threshold, "notification_criteria_met" MUST be false. If no compensation is stated in the listing, do NOT reject unless candidate explicitly requires stated compensation.
      * Reject on Any Violation: If the job violates ANY single condition in the candidate's notification criteria, "notification_criteria_met" MUST be false.
    - INDEPENDENCE MANDATE: "notification_criteria_met" is an isolated alerting flag for push notifications only. It MUST NEVER influence, reduce, cap, or alter "match_score" or "is_matched". Evaluate "match_score" strictly and independently on skills, experience, and location compatibility regardless of whether notification criteria are met.
 
@@ -1470,8 +1476,16 @@ func buildBatchMatchUserContent(userProfiles []UserProfileData, jobsBatch []JobS
 		if criteriaPrompt != "" {
 			criteriaLine = fmt.Sprintf("CRITICAL NOTIFICATION CRITERIA (Candidate Alert Filter - MUST satisfy to set notification_criteria_met=true):\n%s\n", criteriaPrompt)
 		}
-		fmt.Fprintf(&builder, "User ID: %s\nCandidate Country: %s\nCandidate YoE: %d\nPreferred Locations: %s\nWork Model Preference: %s\nPreferred Roles: %s\n%sProfile & Resume Context:\n%s\n\n",
-			profile.UserID, candidateCountry, profile.ExperienceYears, strings.Join(profile.PreferredLocations, ", "), profile.WorkModel, strings.Join(profile.PreferredRoles, ", "), criteriaLine, combinedProfileText)
+		candidateYoEString := fmt.Sprintf("%d", profile.ExperienceYears)
+		if profile.ExperienceYears == 0 {
+			candidateYoEString = "0 (Fresher / Student - Target: Entry-Level & Junior Roles)"
+		}
+		preferredRolesString := strings.Join(profile.PreferredRoles, ", ")
+		if preferredRolesString == "" || preferredRolesString == "All Roles" {
+			preferredRolesString = "All Roles (Feed allows exploring all roles; notifications strictly require alignment with candidate core discipline/skills)"
+		}
+		fmt.Fprintf(&builder, "User ID: %s\nCandidate Country: %s\nCandidate YoE: %s\nPreferred Locations: %s\nWork Model Preference: %s\nPreferred Roles: %s\n%sProfile & Resume Context:\n%s\n\n",
+			profile.UserID, candidateCountry, candidateYoEString, strings.Join(profile.PreferredLocations, ", "), profile.WorkModel, preferredRolesString, criteriaLine, combinedProfileText)
 	}
 
 	builder.WriteString("### JOB LISTINGS TO EVALUATE\n")
