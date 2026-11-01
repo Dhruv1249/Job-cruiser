@@ -1501,6 +1501,8 @@ def run_orchestration(target_platform: str | None = None) -> dict:
 
             company_futures = []
             for platform_name, company_slugs in active_ats_platform_slugs.items():
+                if platform_name == Site.ORACLE_CLOUD.value:
+                    continue
                 if target_platform is not None and target_platform != platform_name:
                     continue
                 for company_slug in company_slugs:
@@ -1620,7 +1622,17 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                             )
                         )
             
-                active_oracle_tenants = ORACLE_CLOUD_TENANTS
+                active_oracle_tenants = list(ORACLE_CLOUD_TENANTS)
+                known_oracle_tenants = {item["tenant"].lower() for item in active_oracle_tenants}
+                for discovered_tenant in active_ats_platform_slugs.get(Site.ORACLE_CLOUD.value, []):
+                    cleaned_tenant = discovered_tenant.strip().lower()
+                    if cleaned_tenant and cleaned_tenant not in known_oracle_tenants:
+                        known_oracle_tenants.add(cleaned_tenant)
+                        active_oracle_tenants.append({
+                            "tenant": cleaned_tenant,
+                            "site_number": "CX_1001",
+                            "company": cleaned_tenant.capitalize(),
+                        })
                 if target_platform is not None and target_platform != Site.ORACLE_CLOUD.value:
                     active_oracle_tenants = []
                 for oracle_tenant_config in active_oracle_tenants:
