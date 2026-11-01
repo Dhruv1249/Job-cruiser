@@ -188,7 +188,8 @@ class TestScrapeAllOrchestrator(unittest.TestCase):
         mock_dataframe.itertuples.return_value = []
         mock_scrape_jobs.return_value = mock_dataframe
 
-        with patch("scrape_all.KEYWORDS", ["backend engineer"]):
+        with patch("scrape_all.KEYWORDS", ["backend engineer"]), \
+             patch("scrape_all.ORACLE_CLOUD_TENANTS", []):
             pipeline_result = run_orchestration()
 
         self.assertIn("manifest", pipeline_result)
@@ -227,7 +228,8 @@ class TestScrapeAllOrchestrator(unittest.TestCase):
         with patch("scrape_all.KEYWORDS", ["backend engineer"]), \
              patch("scrape_all.KEYWORD_SEARCHABLE_INDIA_SITES", [Site.LINKEDIN]), \
              patch("scrape_all.KEYWORD_SEARCHABLE_REMOTE_SITES", []), \
-             patch("scrape_all.SINGLE_CALL_FEED_SITES", []):
+             patch("scrape_all.SINGLE_CALL_FEED_SITES", []), \
+             patch("scrape_all.ORACLE_CLOUD_TENANTS", []):
             run_orchestration()
 
         linkedin_calls = [

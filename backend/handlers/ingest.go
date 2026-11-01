@@ -538,10 +538,18 @@ func (handler *IngestHandler) RegisterATSSlug(contextInstance *gin.Context) {
 
 	_, executionError := handler.DB.Exec(
 		context.Background(),
-		`INSERT INTO company_ats_boards (platform, slug)
-		 VALUES ($1, $2)
+		`INSERT INTO company_ats_boards (platform, slug, company_id)
+		 VALUES ($1, $2, (
+		     SELECT id FROM companies 
+		     WHERE LOWER(name) = LOWER($2) 
+		        OR domain ILIKE $2 || '.%'
+		        OR domain ILIKE '%.' || $2 || '.%'
+		     LIMIT 1
+		 ))
 		 ON CONFLICT (platform, slug) DO UPDATE
-		     SET is_active = true, last_seen_at = CURRENT_TIMESTAMP`,
+		     SET is_active = true,
+		         company_id = COALESCE(company_ats_boards.company_id, EXCLUDED.company_id),
+		         last_seen_at = CURRENT_TIMESTAMP`,
 		requestPayload.Platform,
 		cleanSlug,
 	)

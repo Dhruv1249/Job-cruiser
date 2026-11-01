@@ -30,6 +30,8 @@ from config import (
 
 from jobspy import scrape_jobs
 from jobspy.model import DescriptionFormat, Site
+from jobspy.oracle_cloud import OracleCloud
+from jobspy.model import ScraperInput
 
 IS_VERBOSE = (
     "--verbose" in sys.argv
@@ -193,7 +195,7 @@ KEYWORD_SEARCHABLE_INDIA_SITES = [
     Site.LINKEDIN,
     Site.AMAZON,
     Site.GOOGLE_CAREERS,
-    Site.ORACLE_CLOUD,
+    Site.MICROSOFT,
 ]
 
 KEYWORD_SEARCHABLE_REMOTE_SITES = [
@@ -201,7 +203,8 @@ KEYWORD_SEARCHABLE_REMOTE_SITES = [
     Site.DICE,
     Site.AMAZON,
     Site.GOOGLE_CAREERS,
-    Site.ORACLE_CLOUD,
+    Site.MICROSOFT,
+    Site.WELLFOUND,
 ]
 
 PROXY_REQUIRED_SITES = {
@@ -216,6 +219,11 @@ ATS_DETECTION_PATTERNS = [
     (re.compile(r"jobs\.ashbyhq\.com/([a-zA-Z0-9_\-\.]+)"), "ashby"),
     (re.compile(r"jobs\.smartrecruiters\.com/([a-zA-Z0-9_\-\.]+)"), "smartrecruiters"),
     (re.compile(r"([a-z0-9-]+)\.wd\d+\.myworkdaysite\.com"), "workday"),
+    (re.compile(r"([a-z0-9-]+)\.fa\.oraclecloud\.com"), "oracle_cloud"),
+    (re.compile(r"([a-z0-9-]+)\.icims\.com"), "icims"),
+    (re.compile(r"([a-z0-9-]+)\.successfactors\.(?:com|eu)/careers"), "successfactors"),
+    (re.compile(r"[/?]jv/([a-zA-Z0-9_\-]+)(?:/|$)", re.IGNORECASE), "jobvite"),
+    (re.compile(r"recruiting\.ultipro\.com/([a-zA-Z0-9_\-]+)"), "ultipro"),
 ]
 
 VALID_ATS_SLUG_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,98}[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
@@ -528,6 +536,45 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
             slug = host_domain.split(".")[0].strip().lower()
             if is_valid_ats_slug(slug):
                 return "workday", slug
+
+    if ".fa.oraclecloud.com" in normalized_url:
+        host_domain = job_url.split("://")[-1].split("/")[0]
+        slug = host_domain.split(".")[0].strip().lower()
+        if is_valid_ats_slug(slug):
+            return "oracle_cloud", slug
+
+    if ".icims.com" in normalized_url:
+        host_domain = job_url.split("://")[-1].split("/")[0]
+        slug = host_domain.split(".")[0].strip().lower()
+        if is_valid_ats_slug(slug):
+            return "icims", slug
+
+    if ".successfactors." in normalized_url:
+        host_domain = job_url.split("://")[-1].split("/")[0]
+        slug = host_domain.split(".")[0].strip().lower()
+        if is_valid_ats_slug(slug):
+            return "successfactors", slug
+
+    if "jobvite.com" in normalized_url:
+        jobvite_slug_match = re.search(r"[?&]jv=([a-zA-Z0-9_\-]+)", job_url)
+        if jobvite_slug_match:
+            slug = jobvite_slug_match.group(1).lower()
+            if is_valid_ats_slug(slug):
+                return "jobvite", slug
+        url_components = [component for component in job_url.split("/") if component]
+        for index, component in enumerate(url_components):
+            if "jobvite.com" in component and index + 1 < len(url_components):
+                slug = url_components[index + 1].split("?")[0].split("#")[0].strip().lower()
+                if is_valid_ats_slug(slug):
+                    return "jobvite", slug
+
+    if "recruiting.ultipro.com/" in normalized_url:
+        url_components = [component for component in job_url.split("/") if component]
+        for index, component in enumerate(url_components):
+            if "ultipro.com" in component and index + 1 < len(url_components):
+                slug = url_components[index + 1].split("?")[0].split("#")[0].strip().lower()
+                if is_valid_ats_slug(slug):
+                    return "ultipro", slug
 
     return None
 
@@ -1269,6 +1316,133 @@ def enrich_linkedin_descriptions(
     return total_enriched_count
 
 
+ORACLE_CLOUD_TENANTS: list[dict] = [
+    {"tenant": "jpmc",        "site_number": "CX_1001", "company": "JPMorgan Chase"},
+    {"tenant": "bofa",        "site_number": "CX_1001", "company": "Bank of America"},
+    {"tenant": "wellsfargo",  "site_number": "CX_1001", "company": "Wells Fargo"},
+    {"tenant": "gs",          "site_number": "CX_1001", "company": "Goldman Sachs"},
+    {"tenant": "oracle",      "site_number": "CX_1001", "company": "Oracle"},
+    {"tenant": "deloitte",    "site_number": "CX_1001", "company": "Deloitte"},
+    {"tenant": "pwc",         "site_number": "CX_1001", "company": "PwC"},
+    {"tenant": "accenture",   "site_number": "CX_1001", "company": "Accenture"},
+    {"tenant": "ey",          "site_number": "CX_1001", "company": "EY"},
+    {"tenant": "kpmg",        "site_number": "CX_1001", "company": "KPMG"},
+    {"tenant": "ibm",         "site_number": "CX_1001", "company": "IBM"},
+    {"tenant": "boeing",      "site_number": "CX_1001", "company": "Boeing"},
+    {"tenant": "siemens",     "site_number": "CX_1001", "company": "Siemens"},
+    {"tenant": "capgemini",   "site_number": "CX_1001", "company": "Capgemini"},
+    {"tenant": "wipro",       "site_number": "CX_1001", "company": "Wipro"},
+    {"tenant": "infosys",     "site_number": "CX_1001", "company": "Infosys"},
+    {"tenant": "hcltech",     "site_number": "CX_1001", "company": "HCL Technologies"},
+    {"tenant": "tcs",         "site_number": "CX_1001", "company": "TCS"},
+    {"tenant": "cognizant",   "site_number": "CX_1001", "company": "Cognizant"},
+]
+
+ORACLE_CLOUD_TECH_KEYWORDS = [
+    "software engineer",
+    "backend engineer",
+    "cloud engineer",
+    "devops engineer",
+    "platform engineer",
+    "data engineer",
+    "site reliability engineer",
+]
+
+
+def probe_oracle_cloud_site_number(tenant: str) -> str | None:
+    """
+    Probes the Oracle Cloud HCM CandidateExperience portal for a given tenant to discover
+    its site number by following the redirect from the careers landing page.
+    Returns the site number string (e.g. 'CX_1001') or None if the tenant is unreachable.
+    """
+    probe_url = f"https://{tenant}.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1"
+    site_number_pattern = re.compile(r"/sites/(CX_\d+)", re.IGNORECASE)
+    try:
+        response = HTTP_PROBE_SESSION.get(probe_url, timeout=8, allow_redirects=True)
+        site_match = site_number_pattern.search(response.url)
+        if site_match:
+            return site_match.group(1)
+        text_match = site_number_pattern.search(response.text[:4000])
+        if text_match:
+            return text_match.group(1)
+    except Exception as probe_error:
+        logger.debug(f"[oracle-probe] Tenant '{tenant}' probe failed: {type(probe_error).__name__}: {probe_error}")
+    return None
+
+
+ORACLE_SITE_NUMBER_CACHE: dict[str, str] = {}
+ORACLE_SITE_CACHE_LOCK = threading.Lock()
+
+
+def resolve_oracle_site_number(tenant: str, fallback_site_number: str) -> str:
+    """
+    Resolves the Oracle Cloud CandidateExperience site number for a tenant.
+    Consults an in-memory cache first, probing the live portal on cache miss.
+    """
+    with ORACLE_SITE_CACHE_LOCK:
+        if tenant in ORACLE_SITE_NUMBER_CACHE:
+            return ORACLE_SITE_NUMBER_CACHE[tenant]
+
+    discovered = probe_oracle_cloud_site_number(tenant)
+    resolved = discovered or fallback_site_number
+
+    with ORACLE_SITE_CACHE_LOCK:
+        ORACLE_SITE_NUMBER_CACHE[tenant] = resolved
+
+    return resolved
+
+
+def scrape_single_oracle_cloud_tenant(
+    tenant_config: dict,
+    keyword: str,
+    run_id: str | None,
+    source_stats_callback,
+) -> list[dict]:
+    """
+    Scrapes a single Oracle Cloud HCM tenant for a given keyword, normalizes results,
+    streams in-scope jobs to the backend, and calls the telemetry callback.
+    """
+    tenant = tenant_config["tenant"]
+    fallback_site_number = tenant_config.get("site_number", "CX_1001")
+    site_number = resolve_oracle_site_number(tenant, fallback_site_number)
+    company_name = tenant_config["company"]
+    telemetry_key = f"oracle_cloud:{tenant}:{keyword}"
+    start_time = time.time()
+    extracted_jobs: list[dict] = []
+
+    try:
+        scraper = OracleCloud(
+            tenant=tenant,
+            site_number=site_number,
+            company_name=company_name,
+            user_agent=USER_AGENT,
+        )
+        scraper_input = ScraperInput(
+            site_type=[Site.ORACLE_CLOUD],
+            search_term=keyword,
+            results_wanted=100,
+            is_remote=False,
+        )
+        job_response = scraper.scrape(scraper_input)
+        for job_post in job_response.jobs:
+            normalized = normalize_job_post(job_post, Site.ORACLE_CLOUD.value, company_name)
+            is_remote_flag = getattr(job_post, "is_remote", False) or "remote" in normalized["location"].lower()
+            if is_location_in_scope(normalized["location"], is_remote_flag):
+                extracted_jobs.append(normalized)
+        elapsed = time.time() - start_time
+        logger.info(f"[oracle_cloud:{tenant}] '{keyword}' → {len(extracted_jobs)} in-scope jobs in {elapsed:.1f}s")
+        source_stats_callback(telemetry_key, len(extracted_jobs), elapsed, None)
+    except Exception as tenant_error:
+        elapsed = time.time() - start_time
+        logger.error(f"[oracle_cloud:{tenant}] '{keyword}' failed: {type(tenant_error).__name__}: {tenant_error}")
+        source_stats_callback(telemetry_key, 0, elapsed, str(tenant_error))
+
+    if extracted_jobs and run_id:
+        stream_ingest_jobs(extracted_jobs, run_id)
+
+    return extracted_jobs
+
+
 def run_orchestration(target_platform: str | None = None) -> dict:
     """
     Executes the entire job scraping, career page discovery, and ingestion pipeline concurrently.
@@ -1446,6 +1620,21 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                             )
                         )
             
+                active_oracle_tenants = ORACLE_CLOUD_TENANTS
+                if target_platform is not None and target_platform != Site.ORACLE_CLOUD.value:
+                    active_oracle_tenants = []
+                for oracle_tenant_config in active_oracle_tenants:
+                    for oracle_keyword in ORACLE_CLOUD_TECH_KEYWORDS:
+                        board_futures.append(
+                            primary_executor.submit(
+                                scrape_single_oracle_cloud_tenant,
+                                oracle_tenant_config,
+                                oracle_keyword,
+                                run_identifier,
+                                record_source_telemetry,
+                            )
+                        )
+
             logger.info(
                 f"[orchestrator] Total futures submitted: {len(company_futures) + len(board_futures)}"
             )

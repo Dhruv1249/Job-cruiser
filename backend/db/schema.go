@@ -378,6 +378,19 @@ var schemaQueries = []string{
 	`CREATE INDEX IF NOT EXISTS idx_applications_user_job ON applications(user_id, job_id);`,
 	`CREATE INDEX IF NOT EXISTS idx_resume_versions_user_job ON resume_versions(user_id, job_id);`,
 	`CREATE INDEX IF NOT EXISTS idx_cover_letter_versions_user_job ON cover_letter_versions(user_id, job_id);`,
+
+	`CREATE TABLE IF NOT EXISTS company_ats_boards (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		company_id UUID REFERENCES companies(id) ON DELETE SET NULL,
+		platform VARCHAR(50) NOT NULL,
+		slug TEXT NOT NULL,
+		is_active BOOLEAN DEFAULT true,
+		last_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+		created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE (platform, slug)
+	);`,
+	`CREATE INDEX IF NOT EXISTS idx_ats_boards_platform ON company_ats_boards(platform) WHERE is_active = true;`,
+	`CREATE INDEX IF NOT EXISTS idx_ats_boards_company_id ON company_ats_boards(company_id) WHERE company_id IS NOT NULL;`,
 }
 
 // InitSchema executes the queries in sequence.
