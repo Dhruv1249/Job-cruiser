@@ -33,6 +33,7 @@ func TestMatchedJobResponseSerialization(t *testing.T) {
 		ApplicationStatus: "unapplied",
 		IsNew:             true,
 		HasTailoredDocs:   true,
+		AIModel:           "gemini-2.5-flash",
 	}
 
 	jsonBytes, err := json.Marshal(response)
@@ -61,6 +62,15 @@ func TestMatchedJobResponseSerialization(t *testing.T) {
 
 	if hasTailoredValue != true {
 		t.Errorf("expected has_tailored_docs true, got '%v'", hasTailoredValue)
+	}
+
+	aiModelValue, aiModelExists := parsed["ai_model"]
+	if !aiModelExists {
+		t.Fatalf("expected ai_model field in JSON output")
+	}
+
+	if aiModelValue != "gemini-2.5-flash" {
+		t.Errorf("expected ai_model 'gemini-2.5-flash', got '%v'", aiModelValue)
 	}
 }
 
@@ -91,7 +101,8 @@ func TestMatchedJobResponseUnmarshaling(t *testing.T) {
 		"is_viewed": true,
 		"application_status": "applied",
 		"is_new": false,
-		"has_tailored_docs": true
+		"has_tailored_docs": true,
+		"ai_model": "mistral-small-2506"
 	}`)
 
 	var parsedResponse handlers.MatchedJobResponse
@@ -111,6 +122,9 @@ func TestMatchedJobResponseUnmarshaling(t *testing.T) {
 	}
 	if !parsedResponse.HasTailoredDocs {
 		t.Errorf("expected HasTailoredDocs to be true")
+	}
+	if parsedResponse.AIModel != "mistral-small-2506" {
+		t.Errorf("expected AIModel 'mistral-small-2506', got '%s'", parsedResponse.AIModel)
 	}
 	if len(parsedResponse.TechStack) != 3 {
 		t.Errorf("expected 3 items in TechStack, got %d", len(parsedResponse.TechStack))

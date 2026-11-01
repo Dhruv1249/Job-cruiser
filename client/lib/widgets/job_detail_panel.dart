@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../main.dart' show AppColors;
 import '../models/job.dart';
@@ -17,6 +18,7 @@ class JobDetailPanel extends StatefulWidget {
     this.onJobDismissed,
     this.showBackButton = false,
     this.onBackPressed,
+    this.isAdmin,
   });
 
   final MatchedJob job;
@@ -24,6 +26,7 @@ class JobDetailPanel extends StatefulWidget {
   final Function(MatchedJob job)? onJobDismissed;
   final bool showBackButton;
   final VoidCallback? onBackPressed;
+  final bool? isAdmin;
 
   @override
   State<JobDetailPanel> createState() => _JobDetailPanelState();
@@ -35,12 +38,17 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   bool _isTailoring = false;
   late String _currentStatus;
   late bool _hasTailoredDocs;
+  late bool _isAdmin;
 
   @override
   void initState() {
     super.initState();
     _currentStatus = widget.job.applicationStatus;
     _hasTailoredDocs = widget.job.hasTailoredDocs;
+    _isAdmin = widget.isAdmin ?? ApiService.isMasterAdmin;
+    if (widget.isAdmin == null && !_isAdmin) {
+      _loadAdminStatus();
+    }
     if (widget.job.jobId.isNotEmpty) {
       _apiService.markJobAsViewed(widget.job.jobId);
     }
@@ -49,6 +57,9 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   @override
   void didUpdateWidget(covariant JobDetailPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.isAdmin != null) {
+      _isAdmin = widget.isAdmin!;
+    }
     if (oldWidget.job.jobId != widget.job.jobId) {
       _currentStatus = widget.job.applicationStatus;
       _hasTailoredDocs = widget.job.hasTailoredDocs;
@@ -56,6 +67,37 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
         _apiService.markJobAsViewed(widget.job.jobId);
       }
     }
+  }
+
+  Future<void> _loadAdminStatus() async {
+    final isAdmin = await _apiService.checkIsMasterAdmin();
+    if (mounted && isAdmin != _isAdmin) {
+      setState(() => _isAdmin = isAdmin);
+    }
+  }
+
+  void _copyJobDescriptionAndCompany() {
+    Clipboard.setData(ClipboardData(text: widget.job.copyableText));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Copied "${widget.job.company}" JD to clipboard'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _copyJobUrl() {
+    final cleanUrl = widget.job.url.trim();
+    if (cleanUrl.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: cleanUrl));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Job link copied to clipboard'),
+        duration: Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   void _openTailoredDocuments() {
@@ -322,7 +364,35 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                     const SizedBox(height: 12),
                     _buildMatchAnalysisCard(),
                     const SizedBox(height: 20),
-                    _buildSectionTitle('Job Description & Requirements'),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(child: _buildSectionTitle('Job Description & Requirements')),
+                        if (widget.job.url.isNotEmpty) ...[
+                          TextButton.icon(
+                            onPressed: _copyJobUrl,
+                            icon: const Icon(Icons.link_outlined, size: 14),
+                            label: const Text('Copy Link', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        TextButton.icon(
+                          onPressed: _copyJobDescriptionAndCompany,
+                          icon: const Icon(Icons.content_copy_outlined, size: 14),
+                          label: const Text('Copy JD', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.primary,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 12),
                     _buildDescriptionCard(),
                     const SizedBox(height: 24),
@@ -363,6 +433,17 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
               ),
               overflow: TextOverflow.ellipsis,
             ),
+          ),
+          if (widget.job.url.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.link_outlined, color: AppColors.onSurfaceVariant),
+              tooltip: 'Copy Job Link',
+              onPressed: _copyJobUrl,
+            ),
+          IconButton(
+            icon: const Icon(Icons.content_copy_outlined, color: AppColors.onSurfaceVariant),
+            tooltip: 'Copy JD & Company',
+            onPressed: _copyJobDescriptionAndCompany,
           ),
           IconButton(
             icon: const Icon(Icons.visibility_off_outlined, color: AppColors.onSurfaceVariant),
@@ -531,6 +612,13 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                 _buildBadge(Icons.schedule_outlined, 'Scraped ${widget.job.scrapedAgoText}'),
               if (widget.job.source.isNotEmpty)
                 _buildBadge(Icons.source_outlined, 'Source: ${widget.job.source}'),
+              if (_isAdmin && widget.job.aiModel.isNotEmpty)
+                _buildBadge(
+                  Icons.smart_toy_outlined,
+                  'AI: ${widget.job.aiModel}',
+                  color: AppColors.secondary,
+                  isPill: true,
+                ),
             ],
           ),
           if (_hasTailoredDocs) ...[
@@ -663,13 +751,44 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'AI Evaluation Rationale',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: AppColors.primary,
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Expanded(
+                child: Text(
+                  'AI Evaluation Rationale',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primary,
+                  ),
+                ),
+              ),
+              if (_isAdmin && widget.job.aiModel.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.secondary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppColors.secondary.withValues(alpha: 0.25)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.smart_toy_outlined, size: 12, color: AppColors.secondary),
+                      const SizedBox(width: 4),
+                      Text(
+                        widget.job.aiModel,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.secondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 8),
           Text(
@@ -823,95 +942,146 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                 return Row(
                   children: [
                     if (isWide) ...[
-                      OutlinedButton.icon(
-                        onPressed: _isSaving
-                            ? null
-                            : () => _handleSaveStatus(isBookmarked ? 'unbookmarked' : 'bookmarked'),
-                        icon: Icon(
-                          isBookmarked ? Icons.bookmark : Icons.bookmark_border,
-                          color: isBookmarked ? AppColors.matchGreen : AppColors.primary,
-                          size: 16,
-                        ),
-                        label: Text(
-                          isBookmarked ? 'Saved' : 'Save',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: isBookmarked ? AppColors.matchGreen : AppColors.primary,
-                          side: BorderSide(
-                            color: isBookmarked ? AppColors.matchGreen : AppColors.outlineVariant,
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () => _handleSaveStatus(isBookmarked ? 'unbookmarked' : 'bookmarked'),
+                                icon: Icon(
+                                  isBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                                  color: isBookmarked ? AppColors.matchGreen : AppColors.primary,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  isBookmarked ? 'Saved' : 'Save',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: isBookmarked ? AppColors.matchGreen : AppColors.primary,
+                                  side: BorderSide(
+                                    color: isBookmarked ? AppColors.matchGreen : AppColors.outlineVariant,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              OutlinedButton.icon(
+                                onPressed: _isSaving
+                                    ? null
+                                    : () => _handleSaveStatus(isApplied ? 'not_applied' : 'applied'),
+                                icon: Icon(
+                                  isApplied ? Icons.check_circle : Icons.check_circle_outline,
+                                  color: isApplied ? AppColors.matchGreen : AppColors.primary,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  isApplied ? 'Applied' : 'Mark Applied',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: isApplied ? AppColors.matchGreen : AppColors.primary,
+                                  side: BorderSide(
+                                    color: isApplied ? AppColors.matchGreen : AppColors.outlineVariant,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                ),
+                              ),
+                              if (widget.job.url.isNotEmpty) ...[
+                                const SizedBox(width: 6),
+                                OutlinedButton.icon(
+                                  onPressed: () => _openJobUrl(widget.job.url),
+                                  icon: const Icon(
+                                    Icons.open_in_new,
+                                    color: AppColors.primary,
+                                    size: 15,
+                                  ),
+                                  label: const Text(
+                                    'Apply on ATS',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: AppColors.primary,
+                                    side: const BorderSide(color: AppColors.outlineVariant),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                OutlinedButton.icon(
+                                  onPressed: _copyJobUrl,
+                                  icon: const Icon(
+                                    Icons.link_outlined,
+                                    color: AppColors.primary,
+                                    size: 15,
+                                  ),
+                                  label: const Text(
+                                    'Copy Link',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: AppColors.primary,
+                                    side: const BorderSide(color: AppColors.outlineVariant),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              OutlinedButton.icon(
+                                onPressed: _copyJobDescriptionAndCompany,
+                                icon: const Icon(
+                                  Icons.content_copy_outlined,
+                                  color: AppColors.primary,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Copy JD',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppColors.primary,
+                                  side: const BorderSide(color: AppColors.outlineVariant),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              OutlinedButton.icon(
+                                onPressed: _handleDismissJob,
+                                icon: const Icon(
+                                  Icons.visibility_off_outlined,
+                                  color: AppColors.error,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Hide',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppColors.error,
+                                  side: const BorderSide(color: AppColors.outlineVariant),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                ),
+                              ),
+                            ],
                           ),
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                          visualDensity: VisualDensity.compact,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      OutlinedButton.icon(
-                        onPressed: _isSaving
-                            ? null
-                            : () => _handleSaveStatus(isApplied ? 'not_applied' : 'applied'),
-                        icon: Icon(
-                          isApplied ? Icons.check_circle : Icons.check_circle_outline,
-                          color: isApplied ? AppColors.matchGreen : AppColors.primary,
-                          size: 16,
-                        ),
-                        label: Text(
-                          isApplied ? 'Applied' : 'Mark Applied',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: isApplied ? AppColors.matchGreen : AppColors.primary,
-                          side: BorderSide(
-                            color: isApplied ? AppColors.matchGreen : AppColors.outlineVariant,
-                          ),
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                          visualDensity: VisualDensity.compact,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                        ),
-                      ),
-                      if (widget.job.url.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        OutlinedButton.icon(
-                          onPressed: () => _openJobUrl(widget.job.url),
-                          icon: const Icon(
-                            Icons.open_in_new,
-                            color: AppColors.primary,
-                            size: 15,
-                          ),
-                          label: const Text(
-                            'Apply on ATS',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.primary,
-                            side: const BorderSide(color: AppColors.outlineVariant),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                            visualDensity: VisualDensity.compact,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 6),
-                      OutlinedButton.icon(
-                        onPressed: _handleDismissJob,
-                        icon: const Icon(
-                          Icons.visibility_off_outlined,
-                          color: AppColors.error,
-                          size: 15,
-                        ),
-                        label: const Text(
-                          'Hide',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.error,
-                          side: const BorderSide(color: AppColors.outlineVariant),
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                          visualDensity: VisualDensity.compact,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                        ),
-                      ),
+                      const SizedBox(width: 8),
                     ] else ...[
                       IconButton.outlined(
                         visualDensity: VisualDensity.compact,
@@ -969,7 +1139,39 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                           ),
                           tooltip: 'Open ATS Job Listing',
                         ),
+                        const SizedBox(width: 6),
+                        IconButton.outlined(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _copyJobUrl,
+                          icon: const Icon(
+                            Icons.link_outlined,
+                            color: AppColors.primary,
+                            size: 18,
+                          ),
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(36, 36),
+                            padding: const EdgeInsets.all(8),
+                            side: const BorderSide(color: AppColors.outlineVariant),
+                          ),
+                          tooltip: 'Copy Job Link',
+                        ),
                       ],
+                      const SizedBox(width: 6),
+                      IconButton.outlined(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _copyJobDescriptionAndCompany,
+                        icon: const Icon(
+                          Icons.content_copy_outlined,
+                          color: AppColors.primary,
+                          size: 18,
+                        ),
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size(36, 36),
+                          padding: const EdgeInsets.all(8),
+                          side: const BorderSide(color: AppColors.outlineVariant),
+                        ),
+                        tooltip: 'Copy JD & Company',
+                      ),
                       const SizedBox(width: 6),
                       IconButton.outlined(
                         visualDensity: VisualDensity.compact,
@@ -988,7 +1190,6 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                       ),
                     ],
                     if (isWide) ...[
-                      const Spacer(),
                       if (_hasTailoredDocs)
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,

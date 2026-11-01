@@ -28,6 +28,7 @@ class MatchedJob {
     this.applicationStatus = 'unapplied',
     this.isNew = false,
     this.hasTailoredDocs = false,
+    this.aiModel = '',
   });
 
   final String jobId;
@@ -55,6 +56,22 @@ class MatchedJob {
   final String applicationStatus;
   final bool isNew;
   final bool hasTailoredDocs;
+  final String aiModel;
+
+  /// Formats the company name and job description for copying to the clipboard.
+  String get copyableText {
+    final cleanCompany = company.trim();
+    final description = rawDescription.trim().isNotEmpty
+        ? rawDescription.trim()
+        : summary.trim();
+    if (cleanCompany.isNotEmpty && description.isNotEmpty) {
+      return 'Company: $cleanCompany\n\n$description';
+    }
+    if (cleanCompany.isNotEmpty) {
+      return 'Company: $cleanCompany';
+    }
+    return description;
+  }
 
   /// Creates a copy of [MatchedJob] with overridden fields.
   MatchedJob copyWith({
@@ -62,6 +79,7 @@ class MatchedJob {
     String? applicationStatus,
     bool? isNew,
     bool? hasTailoredDocs,
+    String? aiModel,
   }) {
     return MatchedJob(
       jobId: jobId,
@@ -89,6 +107,7 @@ class MatchedJob {
       applicationStatus: applicationStatus ?? this.applicationStatus,
       isNew: isNew ?? this.isNew,
       hasTailoredDocs: hasTailoredDocs ?? this.hasTailoredDocs,
+      aiModel: aiModel ?? this.aiModel,
     );
   }
 
@@ -140,6 +159,7 @@ class MatchedJob {
       applicationStatus: json['application_status'] as String? ?? 'unapplied',
       isNew: json['is_new'] as bool? ?? (!isViewedVal),
       hasTailoredDocs: json['has_tailored_docs'] as bool? ?? false,
+      aiModel: json['ai_model'] as String? ?? json['aiModel'] as String? ?? '',
     );
   }
 

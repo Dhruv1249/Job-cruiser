@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'details.dart' as details_page;
 import 'profile.dart';
 import 'preferences.dart' as preferences_page;
@@ -13,7 +14,6 @@ import 'tracker.dart';
 import 'screens/quick_fill_screen.dart';
 import 'models/job.dart';
 import 'models/job_filter_state.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'services/api_service.dart';
 import 'services/fcm_service.dart';
 import 'services/update_checker_service.dart';
@@ -521,6 +521,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   Timer? _searchDebounceTimer;
   PendingUpdate? _pendingUpdate;
   bool _updateBannerDismissed = false;
+  bool _isAdmin = ApiService.isMasterAdmin;
 
   @override
   void initState() {
@@ -576,6 +577,12 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
     await _loadMatchedJobs();
     await _loadUnreadNotificationsCount();
+    if (!_isAdmin) {
+      final isAdmin = await _apiService.checkIsMasterAdmin();
+      if (mounted && isAdmin != _isAdmin) {
+        setState(() => _isAdmin = isAdmin);
+      }
+    }
     _checkForUpdate();
   }
 
@@ -994,7 +1001,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                                       }
                                       final job = jobs[index];
                                       final isSelected = _selectedJob?.jobId == job.jobId;
-                                      return _buildMatchItem(job, isSelected: isSelected);
+                                      return _buildMatchItem(job, isSelected: isSelected, isAdmin: _isAdmin);
                                     },
                                   ),
                       ),
@@ -1008,6 +1015,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                     : JobDetailPanel(
                         key: ValueKey(_selectedJob!.jobId),
                         job: _selectedJob!,
+                        isAdmin: _isAdmin,
                         showBackButton: false,
                         onStatusChanged: (newStatus) {
                           setState(() {
@@ -1104,7 +1112,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                             );
                           }
                           final job = jobs[index];
-                          return _buildMatchItem(job);
+                          return _buildMatchItem(job, isAdmin: _isAdmin);
                         },
                       ),
           ),
@@ -1317,7 +1325,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildMatchItem(MatchedJob job, {bool isSelected = false}) {
+  Widget _buildMatchItem(MatchedJob job, {bool isSelected = false, bool isAdmin = false}) {
     final isHighMatch = job.matchScore >= 80;
 
     return InkWell(
@@ -1393,6 +1401,32 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                    if (isAdmin && job.aiModel.isNotEmpty) ...[
+                      const SizedBox(width: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.secondary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: AppColors.secondary.withValues(alpha: 0.25)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.smart_toy_outlined, size: 9, color: AppColors.secondary),
+                            const SizedBox(width: 2),
+                            Text(
+                              job.aiModel,
+                              style: const TextStyle(
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.secondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (job.isNew) ...[
                       const SizedBox(width: 4),
                       Container(
@@ -1453,6 +1487,26 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                     SizedBox(
                       width: 26,
                       height: 26,
+                      child: IconButton(
+                        icon: const Icon(Icons.content_copy_outlined, size: 15, color: AppColors.outline),
+                        padding: EdgeInsets.zero,
+                        tooltip: 'Copy JD & Company',
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: job.copyableText));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Copied "${job.company}" JD to clipboard'),
+                              duration: const Duration(seconds: 2),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    SizedBox(
+                      width: 26,
+                      height: 26,
                       child: PopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, size: 16, color: AppColors.outline),
                         padding: EdgeInsets.zero,
@@ -1460,6 +1514,24 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         onSelected: (action) {
                           if (action == 'details') {
                             widget.onSelectJob(job);
+                          } else if (action == 'copy_jd') {
+                            Clipboard.setData(ClipboardData(text: job.copyableText));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('Copied "${job.company}" JD to clipboard'),
+                                duration: const Duration(seconds: 2),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          } else if (action == 'copy_link') {
+                            Clipboard.setData(ClipboardData(text: job.url));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Job link copied to clipboard'),
+                                duration: Duration(seconds: 2),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
                           } else if (action == 'tailored_docs') {
                             Navigator.of(context).push(
                               MaterialPageRoute(
@@ -1481,6 +1553,27 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                               ],
                             ),
                           ),
+                          const PopupMenuItem(
+                            value: 'copy_jd',
+                            child: Row(
+                              children: [
+                                Icon(Icons.content_copy_outlined, size: 15, color: AppColors.primary),
+                                SizedBox(width: 8),
+                                Text('Copy JD & Company'),
+                              ],
+                            ),
+                          ),
+                          if (job.url.isNotEmpty)
+                            const PopupMenuItem(
+                              value: 'copy_link',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.link_outlined, size: 15, color: AppColors.primary),
+                                  SizedBox(width: 8),
+                                  Text('Copy Job Link'),
+                                ],
+                              ),
+                            ),
                           if (job.hasTailoredDocs) ...[
                             const PopupMenuItem(
                               value: 'tailored_docs',

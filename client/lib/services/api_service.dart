@@ -16,6 +16,16 @@ class ApiService {
   final Logger _logger = Logger();
 
   static const String _tokenKey = 'jwt_token';
+  static bool _cachedIsMasterAdmin = false;
+
+  /// Returns whether the current authenticated user has master admin privileges.
+  static bool get isMasterAdmin => _cachedIsMasterAdmin;
+
+  /// Manually overrides or updates the cached master admin status.
+  static void setCachedMasterAdmin(bool isAdmin) {
+    _cachedIsMasterAdmin = isAdmin;
+  }
+
   final String _baseUrl = _resolveBaseUrl();
 
   static String _resolveBaseUrl() {
@@ -68,6 +78,7 @@ class ApiService {
   /// Clears stored JWT token upon user logout.
   Future<void> clearToken() async {
     await _storage.delete(key: _tokenKey);
+    _cachedIsMasterAdmin = false;
   }
 
   /// Persists authentication token and triggers FCM device token registration.
@@ -100,8 +111,13 @@ class ApiService {
     try {
       final response = await _dio.get('/user/me');
       final profileData = response.data as Map<String, dynamic>?;
-      if (profileData != null && profileData['token'] != null) {
-        await saveToken(profileData['token'] as String);
+      if (profileData != null) {
+        if (profileData['token'] != null) {
+          await saveToken(profileData['token'] as String);
+        }
+        if (profileData['is_master_admin'] is bool) {
+          _cachedIsMasterAdmin = profileData['is_master_admin'] as bool;
+        }
       }
       return profileData;
     } on DioException catch (e) {
@@ -111,6 +127,13 @@ class ApiService {
       _logger.e(e);
       return null;
     }
+  }
+
+  /// Checks whether the authenticated user is a master admin, querying the profile endpoint if not cached.
+  Future<bool> checkIsMasterAdmin() async {
+    if (_cachedIsMasterAdmin) return true;
+    final profile = await fetchProfile();
+    return (profile?['is_master_admin'] as bool?) ?? false;
   }
 
   /// Renews current session token with the backend and updates local storage.
@@ -143,6 +166,9 @@ class ApiService {
       final data = response.data;
       if (data != null && data['token'] != null) {
         await saveToken(data['token'] as String);
+        if (data['is_master_admin'] is bool) {
+          _cachedIsMasterAdmin = data['is_master_admin'] as bool;
+        }
         return data as Map<String, dynamic>;
       }
       return null;
@@ -187,6 +213,9 @@ class ApiService {
       final data = response.data;
       if (data != null && data['token'] != null) {
         await saveToken(data['token'] as String);
+        if (data['is_master_admin'] is bool) {
+          _cachedIsMasterAdmin = data['is_master_admin'] as bool;
+        }
         return data as Map<String, dynamic>;
       }
       return null;
