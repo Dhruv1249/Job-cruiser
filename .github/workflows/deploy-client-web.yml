@@ -73,3 +73,4 @@ jobs:
           channelId: live
           projectId: '${{ secrets.GCP_PROJECT_ID }}'
           entryPoint: client
+          firebaseToolsVersion: '15.34.0'
