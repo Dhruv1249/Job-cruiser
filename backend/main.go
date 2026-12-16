@@ -193,6 +193,9 @@ func main() {
 	profileSyncService := services.NewProfileSyncService(databasePool, overleafAESKey, "")
 	profileSyncService.StartBackgroundSyncScheduler(context.Background())
 
+	retentionService := services.NewRetentionService(databasePool)
+	retentionService.StartBackgroundRetentionScheduler(context.Background())
+
 	webRouter := gin.Default()
 	webRouter.Use(middleware.CORSMiddleware())
 

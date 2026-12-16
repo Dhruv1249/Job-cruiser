@@ -1106,7 +1106,7 @@ class ApiService {
         payload['target_cover_letter_pages'] = targetCoverLetterPages;
       }
       final response = await _dio.post(
-        '/tailor/application',
+        '/tailor/application-async',
         data: payload,
       );
       if (response.data is Map<String, dynamic>) {

@@ -391,6 +391,30 @@ var schemaQueries = []string{
 	);`,
 	`CREATE INDEX IF NOT EXISTS idx_ats_boards_platform ON company_ats_boards(platform) WHERE is_active = true;`,
 	`CREATE INDEX IF NOT EXISTS idx_ats_boards_company_id ON company_ats_boards(company_id) WHERE company_id IS NOT NULL;`,
+	`CREATE EXTENSION IF NOT EXISTS pg_trgm;`,
+	`CREATE TABLE IF NOT EXISTS seen_job_urls (
+		url_hash BYTEA PRIMARY KEY,
+		first_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS search_tsv tsvector;`,
+	`CREATE INDEX IF NOT EXISTS idx_companies_lower_name ON companies(LOWER(name));`,
+	`CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id) WHERE is_read = false;`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_lower_source_scraped ON jobs(LOWER(source), scraped_at DESC);`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_is_remote_scraped ON jobs(is_remote, scraped_at DESC) WHERE is_remote = true;`,
+	`CREATE INDEX IF NOT EXISTS idx_user_job_matches_user_dismissed_score ON user_job_matches(user_id, is_dismissed, match_score DESC, job_id);`,
+	`CREATE INDEX IF NOT EXISTS idx_ats_boards_lower_slug ON company_ats_boards(LOWER(slug));`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_search_tsv ON jobs USING GIN(search_tsv);`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_title_trgm ON jobs USING GIN(title gin_trgm_ops);`,
+	`CREATE INDEX IF NOT EXISTS idx_companies_name_trgm ON companies USING GIN(name gin_trgm_ops);`,
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (SELECT 1 FROM seen_job_urls LIMIT 1) THEN
+			INSERT INTO seen_job_urls (url_hash)
+			SELECT sha256(convert_to(url, 'UTF8'))
+			FROM jobs
+			ON CONFLICT (url_hash) DO NOTHING;
+		END IF;
+	END $$;`,
 }
 
 // InitSchema executes the queries in sequence.

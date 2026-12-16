@@ -303,3 +303,12 @@ func TestAdminHandlerPipelineStatusUnauthorized(t *testing.T) {
 	}
 }
 
+/*
+TestAdminHandlerInvalidateScraperStatsCache verifies that Invalidating the telemetry cache does not panic and resets cached state safely.
+*/
+func TestAdminHandlerInvalidateScraperStatsCache(t *testing.T) {
+	handler := &handlers.AdminHandler{}
+	handler.InvalidateScraperStatsCache()
+	handler.InvalidateScraperStatsCache()
+}
+

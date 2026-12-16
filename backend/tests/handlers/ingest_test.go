@@ -349,3 +349,56 @@ func TestFinishRequestGranularSourcesAggregation(t *testing.T) {
 	}
 }
 
+func TestPrepareNormalizedIngestJobsDeduplicatesAndExtractsSalary(t *testing.T) {
+	payload := []handlers.IngestJobPayload{
+		{
+			Title:           "Senior Go Backend Engineer",
+			Company:         "Acme Cloud",
+			Source:          "Greenhouse",
+			AbsoluteURL:     "https://boards.greenhouse.io/acme/jobs/101",
+			Location:        "Remote - India",
+			Departments:     []string{"Engineering"},
+			TechStack:       []string{"Go", "PostgreSQL"},
+			DescriptionText: "Compensation range $120,000 - $160,000 per year. Build distributed systems.",
+		},
+		{
+			Title:           "Senior Go Backend Engineer Duplicate",
+			Company:         "Acme Cloud",
+			Source:          "Greenhouse",
+			AbsoluteURL:     "https://boards.greenhouse.io/acme/jobs/101",
+			Location:        "Remote - India",
+			DescriptionText: "Duplicate URL in same batch should be ignored.",
+		},
+		{
+			Title:       "Missing URL Entry",
+			Company:     "Skip Co",
+			AbsoluteURL: "",
+		},
+	}
+
+	prepared := handlers.PrepareNormalizedIngestJobs(payload)
+	if len(prepared) != 1 {
+		t.Fatalf("expected 1 deduplicated valid job, got %d", len(prepared))
+	}
+
+	job := prepared[0]
+	if !job.IsRemote {
+		t.Errorf("expected IsRemote=true for location %q", job.Location)
+	}
+	if job.Source != "greenhouse" {
+		t.Errorf("expected normalized source 'greenhouse', got %q", job.Source)
+	}
+	if job.SalaryMin == nil || *job.SalaryMin != 120000 {
+		t.Errorf("expected extracted SalaryMin 120000, got %v", job.SalaryMin)
+	}
+	if job.SalaryMax == nil || *job.SalaryMax != 160000 {
+		t.Errorf("expected extracted SalaryMax 160000, got %v", job.SalaryMax)
+	}
+	if len(job.URLHash) != 32 {
+		t.Errorf("expected 32-byte URLHash, got %d", len(job.URLHash))
+	}
+	if job.TagsText != "engineering go postgresql" {
+		t.Errorf("expected TagsText 'engineering go postgresql', got %q", job.TagsText)
+	}
+}
+

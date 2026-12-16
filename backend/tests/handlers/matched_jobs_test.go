@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/handlers"
@@ -199,5 +200,76 @@ func TestMatchedJobResponseApplicationStatusField(t *testing.T) {
 		if got != status {
 			t.Errorf("expected application_status %q, got %q", status, got)
 		}
+	}
+}
+
+/*
+TestBuildMatchedJobsSQLUsesDeferredJoinAndActiveFiltersWithSearch verifies that search uses tsvector and trigram indexes while respecting all active filters.
+*/
+func TestBuildMatchedJobsSQLUsesDeferredJoinAndActiveFiltersWithSearch(t *testing.T) {
+	sqlQuery, args := handlers.BuildMatchedJobsSQL(handlers.MatchedJobsQueryOptions{
+		UserID:             "user-uuid-1",
+		MinScore:           70,
+		MaxScore:           100,
+		HoursFilter:        24,
+		MatchScope:         "matched_only",
+		RemoteOnly:         true,
+		ApplicationStatus:  "unapplied",
+		SourceParam:        "greenhouse,lever",
+		SearchQuery:        "golang",
+		SortBy:             "score_desc",
+		IncludeDescription: true,
+		Limit:              50,
+		Offset:             0,
+	})
+
+	if !strings.Contains(sqlQuery, "WITH matched_search_ids AS") || !strings.Contains(sqlQuery, "paged_jobs AS") {
+		t.Errorf("expected deferred-join and UNION search CTEs in SQL, got:\n%s", sqlQuery)
+	}
+	if !strings.Contains(sqlQuery, "j_s.search_tsv @@ to_tsquery('english'") {
+		t.Errorf("expected full-text search predicate on search_tsv, got:\n%s", sqlQuery)
+	}
+	if !strings.Contains(sqlQuery, "j_t.title ILIKE") || !strings.Contains(sqlQuery, "JOIN companies c_s ON c_s.id = j_c.company_id WHERE c_s.name ILIKE") {
+		t.Errorf("expected UNION trigram title and company join predicates for >=3 char search")
+	}
+	if !strings.Contains(sqlQuery, "j.is_remote = true") || !strings.Contains(sqlQuery, "INTERVAL '24 hours'") {
+		t.Errorf("expected active remote_only and hours filters to remain enforced alongside search")
+	}
+	if !strings.Contains(sqlQuery, "COALESCE(ujm.match_score, 0) >= $") {
+		t.Errorf("expected min_score filter alongside search")
+	}
+	if strings.Contains(sqlQuery, "ORDER BY (search_rank *") {
+		t.Errorf("inner CTE ORDER BY must not reference output alias search_rank inside arithmetic expression")
+	}
+	if len(args) < 6 {
+		t.Errorf("expected bound SQL arguments, got %d", len(args))
+	}
+}
+
+/*
+TestBuildMatchedJobsSQLShortSearchSkipsTrigramAndHonorsOmitDescription verifies 2-char queries rely on tsvector and omit raw_desc when requested.
+*/
+func TestBuildMatchedJobsSQLShortSearchSkipsTrigramAndHonorsOmitDescription(t *testing.T) {
+	sqlQuery, _ := handlers.BuildMatchedJobsSQL(handlers.MatchedJobsQueryOptions{
+		UserID:             "user-uuid-1",
+		MaxScore:           100,
+		SearchQuery:        "go",
+		SortBy:             "date_desc",
+		IncludeDescription: false,
+		Limit:              20,
+		Offset:             0,
+	})
+
+	if !strings.Contains(sqlQuery, "j_s.search_tsv @@ to_tsquery('english'") {
+		t.Errorf("expected search_tsv predicate for short query 'go'")
+	}
+	if strings.Contains(sqlQuery, "j_t.title ILIKE") {
+		t.Errorf("expected short 2-char search to skip ILIKE trigram branch")
+	}
+	if strings.Contains(sqlQuery, "COALESCE(j.raw_desc, '')") {
+		t.Errorf("expected raw_desc selection to be omitted when IncludeDescription=false")
+	}
+	if !strings.Contains(sqlQuery, "ORDER BY j.scraped_at DESC") {
+		t.Errorf("expected explicit sort_by=date_desc to be preserved")
 	}
 }

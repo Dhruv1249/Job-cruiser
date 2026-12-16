@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/models"
+	"github.com/Dhruv1249/Job-cruiser/backend/utils"
 )
 
 type JobHandler struct {
@@ -56,13 +57,29 @@ func (h *JobHandler) GetJobs(c *gin.Context) {
 		}
 	}
 
+	ctePrefix := ""
+	fromClause := "FROM jobs j"
 	if searchQuery != "" {
-		queryArguments = append(queryArguments, "%"+searchQuery+"%")
-		searchIndex := len(queryArguments)
-		conditions = append(conditions, fmt.Sprintf(
-			"(j.title ILIKE $%d OR COALESCE(comp.name, '') ILIKE $%d OR COALESCE(j.location, '') ILIKE $%d OR COALESCE(j.summary, '') ILIKE $%d OR COALESCE(j.tags::text, '') ILIKE $%d)",
-			searchIndex, searchIndex, searchIndex, searchIndex, searchIndex,
-		))
+		tsQuery := utils.BuildSearchTSQuery(searchQuery)
+		var unionBranches []string
+		if tsQuery != "" {
+			queryArguments = append(queryArguments, tsQuery)
+			tsIndex := len(queryArguments)
+			unionBranches = append(unionBranches, fmt.Sprintf("SELECT j_s.id FROM jobs j_s WHERE j_s.search_tsv @@ to_tsquery('english', $%d)", tsIndex))
+		}
+		if len([]rune(searchQuery)) >= 3 {
+			queryArguments = append(queryArguments, "%"+searchQuery+"%")
+			likeIndex := len(queryArguments)
+			unionBranches = append(
+				unionBranches,
+				fmt.Sprintf("SELECT j_t.id FROM jobs j_t WHERE j_t.title ILIKE $%d", likeIndex),
+				fmt.Sprintf("SELECT j_c.id FROM jobs j_c JOIN companies c_s ON c_s.id = j_c.company_id WHERE c_s.name ILIKE $%d", likeIndex),
+			)
+		}
+		if len(unionBranches) > 0 {
+			ctePrefix = fmt.Sprintf("matched_search_ids AS (\n\t\t\t%s\n\t\t),\n\t\t", strings.Join(unionBranches, "\n\t\t\tUNION\n\t\t\t"))
+			fromClause = "FROM matched_search_ids msi\n\t\tJOIN jobs j ON j.id = msi.id"
+		}
 	}
 
 	whereClause := "WHERE " + strings.Join(conditions, " AND ")
@@ -73,16 +90,22 @@ func (h *JobHandler) GetJobs(c *gin.Context) {
 	offsetIndex := len(queryArguments)
 
 	query := fmt.Sprintf(`
-		SELECT j.id, j.company_id, COALESCE(comp.name, ''), j.title, j.location, j.salary_min, j.salary_max, j.currency, 
+		WITH %spaged_jobs AS (
+			SELECT j.id AS job_id, j.scraped_at AS scraped_at_raw
+			%s
+			%s
+			ORDER BY j.scraped_at DESC
+			LIMIT $%d OFFSET $%d
+		)
+		SELECT j.id, j.company_id, COALESCE(comp.name, ''), j.title, j.location, j.salary_min, j.salary_max, j.currency,
 		       j.salary_period, COALESCE(j.employment_type, j.job_type),
-		       j.experience_required, j.job_type, j.is_easy_apply, j.is_remote, j.source, 
-		       j.url, j.posted_date, j.tags, COALESCE(j.summary, ''), COALESCE(j.raw_desc, ''), j.scraped_at 
-		FROM jobs j
+		       j.experience_required, j.job_type, j.is_easy_apply, j.is_remote, j.source,
+		       j.url, j.posted_date, j.tags, COALESCE(j.summary, ''), COALESCE(j.raw_desc, ''), j.scraped_at
+		FROM paged_jobs pj
+		JOIN jobs j ON j.id = pj.job_id
 		LEFT JOIN companies comp ON j.company_id = comp.id
-		%s
-		ORDER BY j.scraped_at DESC 
-		LIMIT $%d OFFSET $%d;
-	`, whereClause, limitIndex, offsetIndex)
+		ORDER BY pj.scraped_at_raw DESC;
+	`, ctePrefix, fromClause, whereClause, limitIndex, offsetIndex)
 
 	rows, err := h.DB.Query(context.Background(), query, queryArguments...)
 

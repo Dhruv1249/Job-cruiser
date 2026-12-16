@@ -92,9 +92,136 @@ func (h *IngestHandler) StartRun(c *gin.Context) {
 	c.JSON(http.StatusOK, StartRunResponse{RunID: runID})
 }
 
-// IngestRaw stores the complete batch of scraped jobs from a scraper run without
-// any AI filtering. Each job is upserted by URL and marked ai_evaluated=false so
-// the Mistral batch matcher picks it up after the run finishes.
+/*
+NormalizedIngestJob represents a sanitized, deduplicated job payload ready for bulk database insertion.
+*/
+type NormalizedIngestJob struct {
+	CompanyName    string
+	InferredDomain string
+	Title          string
+	Location       string
+	IsRemote       bool
+	Source         string
+	AbsoluteURL    string
+	URLHash        []byte
+	TagsJSON       []byte
+	TagsText       string
+	Description    string
+	JobType        string
+	SalaryMin      *int
+	SalaryMax      *int
+	Currency       string
+}
+
+/*
+PrepareNormalizedIngestJobs normalizes, sanitizes UTF-8, extracts salary, and deduplicates incoming jobs by URL.
+*/
+func PrepareNormalizedIngestJobs(jobs []IngestJobPayload) []NormalizedIngestJob {
+	seenURLs := make(map[string]struct{}, len(jobs))
+	normalized := make([]NormalizedIngestJob, 0, len(jobs))
+
+	for _, job := range jobs {
+		cleanURL := strings.ToValidUTF8(strings.TrimSpace(job.AbsoluteURL), "")
+		if cleanURL == "" {
+			continue
+		}
+		if _, duplicate := seenURLs[cleanURL]; duplicate {
+			continue
+		}
+		seenURLs[cleanURL] = struct{}{}
+
+		cleanTitle := strings.ToValidUTF8(strings.TrimSpace(job.Title), "")
+		cleanCompanyInput := strings.ToValidUTF8(strings.TrimSpace(job.Company), "")
+		cleanLocation := strings.ToValidUTF8(strings.TrimSpace(job.Location), "")
+		cleanDescription := strings.ToValidUTF8(job.DescriptionText, "")
+
+		companyName := utils.ExtractCompanyName(cleanCompanyInput, cleanURL, cleanTitle)
+		inferredDomain := utils.ExtractCompanyDomain(cleanURL)
+
+		locLower := strings.ToLower(cleanLocation)
+		isRemote := strings.Contains(locLower, "remote") ||
+			strings.Contains(locLower, "anywhere") ||
+			strings.Contains(locLower, "wfh")
+
+		source := strings.ToLower(strings.TrimSpace(job.Source))
+		if source == "" {
+			source = "unknown"
+		}
+
+		var tags []string
+		for _, dep := range job.Departments {
+			cleanedTag := strings.ToLower(strings.TrimSpace(strings.ToValidUTF8(dep, "")))
+			if cleanedTag != "" {
+				tags = append(tags, cleanedTag)
+			}
+		}
+		for _, ts := range job.TechStack {
+			cleanedTag := strings.ToLower(strings.TrimSpace(strings.ToValidUTF8(ts, "")))
+			if cleanedTag != "" {
+				tags = append(tags, cleanedTag)
+			}
+		}
+		if tags == nil {
+			tags = []string{}
+		}
+		tagsJSON, _ := json.Marshal(tags)
+		tagsText := strings.Join(tags, " ")
+
+		jobType := "Full-time"
+		titleLower := strings.ToLower(cleanTitle)
+		if strings.Contains(titleLower, "intern") || strings.Contains(titleLower, "co-op") {
+			jobType = "Internship"
+		} else if strings.Contains(titleLower, "contract") {
+			jobType = "Contract"
+		}
+
+		var salMinParam, salMaxParam *int
+		if job.SalaryMin > 0 {
+			val := job.SalaryMin
+			salMinParam = &val
+		}
+		if job.SalaryMax > 0 {
+			val := job.SalaryMax
+			salMaxParam = &val
+		}
+		if salMinParam == nil && salMaxParam == nil && cleanDescription != "" {
+			extractedMin, extractedMax := utils.ExtractSalaryFromText(cleanDescription)
+			if extractedMin != nil && extractedMax != nil {
+				salMinParam = extractedMin
+				salMaxParam = extractedMax
+			}
+		}
+
+		curr := strings.TrimSpace(job.Currency)
+		if curr == "" {
+			curr = "USD"
+		}
+
+		normalized = append(normalized, NormalizedIngestJob{
+			CompanyName:    companyName,
+			InferredDomain: inferredDomain,
+			Title:          cleanTitle,
+			Location:       cleanLocation,
+			IsRemote:       isRemote,
+			Source:         source,
+			AbsoluteURL:    cleanURL,
+			URLHash:        utils.ComputeURLHash(cleanURL),
+			TagsJSON:       tagsJSON,
+			TagsText:       tagsText,
+			Description:    cleanDescription,
+			JobType:        jobType,
+			SalaryMin:      salMinParam,
+			SalaryMax:      salMaxParam,
+			Currency:       curr,
+		})
+	}
+
+	return normalized
+}
+
+/*
+IngestRaw deduplicates scraped jobs against seen_job_urls, bulk-resolves companies, and inserts new jobs with precomputed search vectors.
+*/
 func (h *IngestHandler) IngestRaw(c *gin.Context) {
 	var req IngestRawRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -116,6 +243,8 @@ func (h *IngestHandler) IngestRaw(c *gin.Context) {
 		return
 	}
 
+	normalizedJobs := PrepareNormalizedIngestJobs(req.Jobs)
+
 	tx, err := h.DB.Begin(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to begin transaction"})
@@ -124,47 +253,92 @@ func (h *IngestHandler) IngestRaw(c *gin.Context) {
 	defer tx.Rollback(ctx)
 
 	insertedCount := 0
-	companyCache := make(map[string]string)
 	batchSourceFound := make(map[string]int)
 	batchSourceAdded := make(map[string]int)
 	batchCompanyAdded := make(map[string]int)
 
-	for jobIndex, job := range req.Jobs {
-		if job.AbsoluteURL == "" {
-			continue
+	for _, job := range normalizedJobs {
+		batchSourceFound[job.Source]++
+	}
+
+	var newJobs []NormalizedIngestJob
+	if len(normalizedJobs) > 0 {
+		urlHashes := make([][]byte, 0, len(normalizedJobs))
+		for _, job := range normalizedJobs {
+			urlHashes = append(urlHashes, job.URLHash)
 		}
 
-		normalizedSource := strings.ToLower(strings.TrimSpace(job.Source))
-		if normalizedSource == "" {
-			normalizedSource = "unknown"
-		}
-		batchSourceFound[normalizedSource]++
-
-		savepointName := fmt.Sprintf("sp_%d", jobIndex)
-		if _, spErr := tx.Exec(ctx, fmt.Sprintf("SAVEPOINT %s", savepointName)); spErr != nil {
-			log.Printf("IngestRaw: failed to set savepoint for job %d: %v", jobIndex, spErr)
-			continue
-		}
-
-		jobInserted, insertErr := insertSingleJob(ctx, tx, job, companyCache)
-		if insertErr != nil {
-			log.Printf("IngestRaw: rolling back job %d (%s) due to error: %v", jobIndex, job.AbsoluteURL, insertErr)
-			if _, rbErr := tx.Exec(ctx, fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepointName)); rbErr != nil {
-				log.Printf("IngestRaw: savepoint rollback failed for job %d, aborting batch: %v", jobIndex, rbErr)
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to commit raw job ingestion"})
-				return
+		unseenSet := make(map[string]bool)
+		dedupRows, dedupErr := tx.Query(
+			ctx,
+			`INSERT INTO seen_job_urls (url_hash)
+			 SELECT u FROM unnest($1::bytea[]) AS u
+			 ON CONFLICT (url_hash) DO NOTHING
+			 RETURNING url_hash;`,
+			urlHashes,
+		)
+		if dedupErr == nil {
+			for dedupRows.Next() {
+				var hashBytes []byte
+				if scanErr := dedupRows.Scan(&hashBytes); scanErr == nil {
+					unseenSet[string(hashBytes)] = true
+				}
 			}
-			continue
+			dedupRows.Close()
+			for _, job := range normalizedJobs {
+				if unseenSet[string(job.URLHash)] {
+					newJobs = append(newJobs, job)
+				}
+			}
+		} else {
+			newJobs = normalizedJobs
 		}
-		if _, relErr := tx.Exec(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepointName)); relErr != nil {
-			log.Printf("IngestRaw: failed to release savepoint for job %d: %v", jobIndex, relErr)
+	}
+
+	if len(newJobs) > 0 {
+		companyCache, companyErr := resolveBatchCompanies(ctx, tx, newJobs)
+		if companyErr != nil {
+			log.Printf("IngestRaw: bulk company resolution failed, falling back per-job: %v", companyErr)
+			companyCache = make(map[string]string)
 		}
-		if jobInserted {
-			insertedCount++
-			batchSourceAdded[normalizedSource]++
-			extractedCompany := utils.ExtractCompanyName(job.Company, job.AbsoluteURL, job.Title)
-			if extractedCompany != "" {
-				batchCompanyAdded[extractedCompany]++
+
+		bulkInserted, bulkErr := bulkInsertNewJobs(ctx, tx, newJobs, companyCache)
+		if bulkErr != nil {
+			log.Printf("IngestRaw: bulk insert failed (%v), falling back to savepoint loop", bulkErr)
+			for jobIndex, job := range newJobs {
+				savepointName := fmt.Sprintf("sp_%d", jobIndex)
+				if _, spErr := tx.Exec(ctx, fmt.Sprintf("SAVEPOINT %s", savepointName)); spErr != nil {
+					continue
+				}
+				jobInserted, insertErr := insertNormalizedJob(ctx, tx, job, companyCache)
+				if insertErr != nil {
+					if _, rbErr := tx.Exec(ctx, fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepointName)); rbErr != nil {
+						c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to commit raw job ingestion"})
+						return
+					}
+					continue
+				}
+				_, _ = tx.Exec(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepointName))
+				if jobInserted {
+					insertedCount++
+					batchSourceAdded[job.Source]++
+					if job.CompanyName != "" {
+						batchCompanyAdded[job.CompanyName]++
+					}
+				}
+			}
+		} else {
+			insertedCount = len(bulkInserted)
+			for _, insertedURL := range bulkInserted {
+				for _, job := range newJobs {
+					if job.AbsoluteURL == insertedURL {
+						batchSourceAdded[job.Source]++
+						if job.CompanyName != "" {
+							batchCompanyAdded[job.CompanyName]++
+						}
+						break
+					}
+				}
 			}
 		}
 	}
@@ -263,94 +437,240 @@ func (h *IngestHandler) IngestRaw(c *gin.Context) {
 	})
 }
 
-// insertSingleJob performs all database operations for one job within an existing transaction,
-// returning true if the job was newly inserted (not a duplicate) and any error that should
-// trigger a savepoint rollback.
-func insertSingleJob(ctx context.Context, tx pgx.Tx, job IngestJobPayload, companyCache map[string]string) (bool, error) {
-	companyName := utils.ExtractCompanyName(job.Company, job.AbsoluteURL, job.Title)
+func resolveBatchCompanies(ctx context.Context, tx pgx.Tx, jobs []NormalizedIngestJob) (map[string]string, error) {
+	companyCache := make(map[string]string)
+	lowerToCanonical := make(map[string]string)
+	lowerToDomain := make(map[string]string)
 
+	for _, job := range jobs {
+		lowerKey := strings.ToLower(job.CompanyName)
+		if _, exists := lowerToCanonical[lowerKey]; !exists {
+			lowerToCanonical[lowerKey] = job.CompanyName
+		}
+		if job.InferredDomain != "" && lowerToDomain[lowerKey] == "" {
+			lowerToDomain[lowerKey] = job.InferredDomain
+		}
+	}
+
+	lowerNames := make([]string, 0, len(lowerToCanonical))
+	for lowerName := range lowerToCanonical {
+		lowerNames = append(lowerNames, lowerName)
+	}
+
+	rows, err := tx.Query(ctx, `SELECT id, LOWER(name) FROM companies WHERE LOWER(name) = ANY($1);`, lowerNames)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, lowerName string
+		if scanErr := rows.Scan(&id, &lowerName); scanErr == nil {
+			companyCache[lowerName] = id
+		}
+	}
+	rows.Close()
+
+	for _, lowerName := range lowerNames {
+		if _, found := companyCache[lowerName]; !found {
+			var insertedID string
+			insertErr := tx.QueryRow(
+				ctx,
+				`INSERT INTO companies (name) VALUES ($1) RETURNING id;`,
+				lowerToCanonical[lowerName],
+			).Scan(&insertedID)
+			if insertErr != nil {
+				return nil, insertErr
+			}
+			companyCache[lowerName] = insertedID
+		}
+	}
+
+	for lowerName, domain := range lowerToDomain {
+		companyID := companyCache[lowerName]
+		if companyID != "" && domain != "" {
+			_, _ = tx.Exec(
+				ctx,
+				`UPDATE companies
+				 SET domain = $1
+				 WHERE id = $2
+				   AND (domain IS NULL OR domain = '')
+				   AND NOT EXISTS (SELECT 1 FROM companies WHERE domain = $1);`,
+				domain,
+				companyID,
+			)
+		}
+	}
+
+	return companyCache, nil
+}
+
+func bulkInsertNewJobs(ctx context.Context, tx pgx.Tx, jobs []NormalizedIngestJob, companyCache map[string]string) ([]string, error) {
+	if _, err := tx.Exec(ctx, `SAVEPOINT sp_bulk_jobs`); err != nil {
+		return nil, err
+	}
+
+	companyIDs := make([]string, len(jobs))
+	companyNames := make([]string, len(jobs))
+	titles := make([]string, len(jobs))
+	locations := make([]string, len(jobs))
+	isRemotes := make([]bool, len(jobs))
+	sources := make([]string, len(jobs))
+	urls := make([]string, len(jobs))
+	tagsJSONList := make([][]byte, len(jobs))
+	tagsTexts := make([]string, len(jobs))
+	descriptions := make([]string, len(jobs))
+	jobTypes := make([]string, len(jobs))
+	salMins := make([]*int, len(jobs))
+	salMaxs := make([]*int, len(jobs))
+	currencies := make([]string, len(jobs))
+
+	for i, job := range jobs {
+		companyID := companyCache[strings.ToLower(job.CompanyName)]
+		if companyID == "" {
+			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_bulk_jobs`)
+			return nil, fmt.Errorf("missing company_id for %q", job.CompanyName)
+		}
+		companyIDs[i] = companyID
+		companyNames[i] = job.CompanyName
+		titles[i] = job.Title
+		locations[i] = job.Location
+		isRemotes[i] = job.IsRemote
+		sources[i] = job.Source
+		urls[i] = job.AbsoluteURL
+		tagsJSONList[i] = job.TagsJSON
+		tagsTexts[i] = job.TagsText
+		descriptions[i] = job.Description
+		jobTypes[i] = job.JobType
+		salMins[i] = job.SalaryMin
+		salMaxs[i] = job.SalaryMax
+		currencies[i] = job.Currency
+	}
+
+	bulkQuery := `
+		INSERT INTO jobs (
+			company_id, title, location, is_remote, source, url, tags, raw_desc, job_type,
+			salary_min, salary_max, currency, scraped_at, ai_evaluated, search_tsv
+		)
+		SELECT
+			b.company_id,
+			b.title,
+			b.location,
+			b.is_remote,
+			b.source,
+			b.url,
+			b.tags_json,
+			b.raw_desc,
+			b.job_type,
+			b.salary_min,
+			b.salary_max,
+			b.currency,
+			CURRENT_TIMESTAMP,
+			false,
+			setweight(to_tsvector('english', COALESCE(b.title, '')), 'A') ||
+			setweight(to_tsvector('english', COALESCE(b.company_name, '') || ' ' || COALESCE(b.tags_text, '')), 'B') ||
+			setweight(to_tsvector('english', COALESCE(b.location, '')), 'C') ||
+			setweight(to_tsvector('english', LEFT(COALESCE(b.raw_desc, ''), 50000)), 'D')
+		FROM unnest(
+			$1::uuid[],
+			$2::text[],
+			$3::text[],
+			$4::text[],
+			$5::bool[],
+			$6::text[],
+			$7::text[],
+			$8::jsonb[],
+			$9::text[],
+			$10::text[],
+			$11::text[],
+			$12::int4[],
+			$13::int4[],
+			$14::text[]
+		) AS b(
+			company_id, company_name, title, location, is_remote, source, url,
+			tags_json, tags_text, raw_desc, job_type, salary_min, salary_max, currency
+		)
+		ON CONFLICT (url) DO NOTHING
+		RETURNING url;
+	`
+
+	rows, err := tx.Query(
+		ctx,
+		bulkQuery,
+		companyIDs, companyNames, titles, locations, isRemotes, sources, urls,
+		tagsJSONList, tagsTexts, descriptions, jobTypes, salMins, salMaxs, currencies,
+	)
+	if err != nil {
+		_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_bulk_jobs`)
+		return nil, err
+	}
+
+	var insertedURLs []string
+	for rows.Next() {
+		var u string
+		if scanErr := rows.Scan(&u); scanErr == nil {
+			insertedURLs = append(insertedURLs, u)
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		rows.Close()
+		_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_bulk_jobs`)
+		return nil, rowsErr
+	}
+	rows.Close()
+
+	_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT sp_bulk_jobs`)
+	return insertedURLs, nil
+}
+
+func insertNormalizedJob(ctx context.Context, tx pgx.Tx, job NormalizedIngestJob, companyCache map[string]string) (bool, error) {
 	var companyID string
-	cacheKey := strings.ToLower(companyName)
+	cacheKey := strings.ToLower(job.CompanyName)
 	if cachedID, exists := companyCache[cacheKey]; exists {
 		companyID = cachedID
 	} else {
 		compLookup := `SELECT id FROM companies WHERE LOWER(name) = LOWER($1)`
-		compErr := tx.QueryRow(ctx, compLookup, companyName).Scan(&companyID)
+		compErr := tx.QueryRow(ctx, compLookup, job.CompanyName).Scan(&companyID)
 		if compErr != nil {
 			insertCompQuery := `INSERT INTO companies (name) VALUES ($1) RETURNING id`
-			if scanErr := tx.QueryRow(ctx, insertCompQuery, companyName).Scan(&companyID); scanErr != nil {
-				return false, fmt.Errorf("upsert company %q: %w", companyName, scanErr)
+			if scanErr := tx.QueryRow(ctx, insertCompQuery, job.CompanyName).Scan(&companyID); scanErr != nil {
+				return false, fmt.Errorf("upsert company %q: %w", job.CompanyName, scanErr)
 			}
 		}
 		companyCache[cacheKey] = companyID
 	}
 
-	if inferredDomain := utils.ExtractCompanyDomain(job.AbsoluteURL); inferredDomain != "" {
+	if job.InferredDomain != "" {
 		updateDomainQuery := `
-			UPDATE companies 
-			SET domain = $1 
-			WHERE id = $2 
+			UPDATE companies
+			SET domain = $1
+			WHERE id = $2
 			  AND (domain IS NULL OR domain = '')
 			  AND NOT EXISTS (SELECT 1 FROM companies WHERE domain = $1)
 		`
-		_, _ = tx.Exec(ctx, updateDomainQuery, inferredDomain, companyID)
-	}
-
-
-	loc := job.Location
-	isRemote := strings.Contains(strings.ToLower(loc), "remote") ||
-		strings.Contains(strings.ToLower(loc), "anywhere") ||
-		strings.Contains(strings.ToLower(loc), "wfh")
-
-	source := job.Source
-	if source == "" {
-		source = "unknown"
-	}
-
-	var tags []string
-	for _, dep := range job.Departments {
-		if dep != "" {
-			tags = append(tags, strings.ToLower(dep))
-		}
-	}
-	for _, ts := range job.TechStack {
-		if ts != "" {
-			tags = append(tags, strings.ToLower(ts))
-		}
-	}
-	tagsJSON, _ := json.Marshal(tags)
-
-	jobType := "Full-time"
-	titleLower := strings.ToLower(job.Title)
-	if strings.Contains(titleLower, "intern") || strings.Contains(titleLower, "co-op") {
-		jobType = "Internship"
-	} else if strings.Contains(titleLower, "contract") {
-		jobType = "Contract"
-	}
-
-	var salMinParam, salMaxParam *int
-	if job.SalaryMin > 0 {
-		salMinParam = &job.SalaryMin
-	}
-	if job.SalaryMax > 0 {
-		salMaxParam = &job.SalaryMax
-	}
-	curr := job.Currency
-	if curr == "" {
-		curr = "USD"
+		_, _ = tx.Exec(ctx, updateDomainQuery, job.InferredDomain, companyID)
 	}
 
 	upsertQuery := `
-		INSERT INTO jobs (company_id, title, location, is_remote, source, url, tags, raw_desc, job_type,
-		                  salary_min, salary_max, currency, scraped_at, ai_evaluated)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CURRENT_TIMESTAMP, false)
+		INSERT INTO jobs (
+			company_id, title, location, is_remote, source, url, tags, raw_desc, job_type,
+			salary_min, salary_max, currency, scraped_at, ai_evaluated, search_tsv
+		)
+		VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CURRENT_TIMESTAMP, false,
+			setweight(to_tsvector('english', COALESCE($2, '')), 'A') ||
+			setweight(to_tsvector('english', COALESCE($13, '') || ' ' || COALESCE($14, '')), 'B') ||
+			setweight(to_tsvector('english', COALESCE($3, '')), 'C') ||
+			setweight(to_tsvector('english', LEFT(COALESCE($8, ''), 50000)), 'D')
+		)
 		ON CONFLICT (url) DO NOTHING
 		RETURNING id;
 	`
 	var insertedID string
-	execErr := tx.QueryRow(ctx, upsertQuery,
-		companyID, job.Title, loc, isRemote, source, job.AbsoluteURL,
-		tagsJSON, job.DescriptionText, jobType, salMinParam, salMaxParam, curr,
+	execErr := tx.QueryRow(
+		ctx,
+		upsertQuery,
+		companyID, job.Title, job.Location, job.IsRemote, job.Source, job.AbsoluteURL,
+		job.TagsJSON, job.Description, job.JobType, job.SalaryMin, job.SalaryMax, job.Currency,
+		job.CompanyName, job.TagsText,
 	).Scan(&insertedID)
 	if execErr != nil && execErr.Error() != "no rows in result set" {
 		return false, fmt.Errorf("upsert job %q: %w", job.AbsoluteURL, execErr)
@@ -539,12 +859,9 @@ func (handler *IngestHandler) RegisterATSSlug(contextInstance *gin.Context) {
 	_, executionError := handler.DB.Exec(
 		context.Background(),
 		`INSERT INTO company_ats_boards (platform, slug, company_id)
-		 VALUES ($1, $2, (
-		     SELECT id FROM companies 
-		     WHERE LOWER(name) = LOWER($2) 
-		        OR domain ILIKE $2 || '.%'
-		        OR domain ILIKE '%.' || $2 || '.%'
-		     LIMIT 1
+		 VALUES ($1, $2, COALESCE(
+		     (SELECT id FROM companies WHERE LOWER(name) = LOWER($2) LIMIT 1),
+		     (SELECT id FROM companies WHERE domain ILIKE $2 || '.%' LIMIT 1)
 		 ))
 		 ON CONFLICT (platform, slug) DO UPDATE
 		     SET is_active = true,
@@ -775,7 +1092,11 @@ func (h *IngestHandler) EnrichJobDescriptions(c *gin.Context) {
 
 	query := `
 		UPDATE jobs
-		SET raw_desc = batch_data.description
+		SET raw_desc = batch_data.description,
+		    search_tsv = setweight(to_tsvector('english', COALESCE(jobs.title, '')), 'A') ||
+		                 setweight(to_tsvector('english', COALESCE((SELECT c.name FROM companies c WHERE c.id = jobs.company_id), '') || ' ' || COALESCE(jobs.tags::text, '')), 'B') ||
+		                 setweight(to_tsvector('english', COALESCE(jobs.summary, '') || ' ' || COALESCE(jobs.location, '')), 'C') ||
+		                 setweight(to_tsvector('english', LEFT(COALESCE(batch_data.description, ''), 50000)), 'D')
 		FROM (
 			SELECT unnest($1::uuid[]) AS id, unnest($2::text[]) AS description
 		) AS batch_data
