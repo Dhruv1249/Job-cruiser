@@ -309,16 +309,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('₹42.5k/mo'), findsOneWidget);
-      expect(find.text('USD'), findsOneWidget);
+      expect(find.text('Convert to USD'), findsOneWidget);
 
-      await tester.tap(find.text('USD'));
+      await tester.tap(find.text('Convert to USD'));
       await tester.pumpAndSettle();
 
       expect(find.text('≈ \$500/mo'), findsOneWidget);
       expect(find.text('(Orig: ₹42.5k/mo)'), findsOneWidget);
-      expect(find.text('Orig (INR)'), findsOneWidget);
+      expect(find.text('Original (INR)'), findsOneWidget);
 
-      await tester.tap(find.text('Orig (INR)'));
+      await tester.tap(find.text('Original (INR)'));
       await tester.pumpAndSettle();
 
       expect(find.text('₹42.5k/mo'), findsOneWidget);

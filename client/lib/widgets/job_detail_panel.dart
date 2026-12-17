@@ -710,7 +710,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       currentDisplayCurrency: _displayCurrency,
       jobOriginalCurrency: origCode,
     );
-    final quickLabel = nextQuick == 'ORIGINAL' ? 'Orig ($origCode)' : nextQuick;
+    final quickLabel = nextQuick == 'ORIGINAL' ? 'Original ($origCode)' : 'Convert to $nextQuick';
     final currencies = CurrencyConverter.availableCurrencies(_fxRates);
 
     return Wrap(
@@ -720,15 +720,17 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       children: [
         Tooltip(
           message: result.isConverted
-              ? 'Original: ${result.originalText} — Tap to switch currency'
-              : 'Tap to convert to $quickLabel',
+              ? 'Original: ${result.originalText} — Click to switch currency'
+              : 'Click to convert to $nextQuick',
           child: InkWell(
             onTap: () {
               setState(() => _displayCurrency = nextQuick);
             },
             borderRadius: BorderRadius.circular(6),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              height: 26,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: AppColors.matchGreen.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(6),
@@ -736,6 +738,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   const Icon(Icons.payments_outlined, size: 13, color: AppColors.matchGreen),
                   const SizedBox(width: 4),
@@ -767,7 +770,9 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
           onTap: () => setState(() => _displayCurrency = nextQuick),
           borderRadius: BorderRadius.circular(6),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: AppColors.surfaceContainerLow,
               borderRadius: BorderRadius.circular(6),
@@ -775,9 +780,10 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                const Icon(Icons.currency_exchange, size: 11, color: AppColors.primary),
-                const SizedBox(width: 3),
+                const Icon(Icons.swap_horiz, size: 13, color: AppColors.primary),
+                const SizedBox(width: 4),
                 Text(
                   quickLabel,
                   style: const TextStyle(
@@ -814,13 +820,15 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
             ),
           ],
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: AppColors.surfaceContainerLow,
               borderRadius: BorderRadius.circular(6),
               border: Border.all(color: AppColors.outlineVariant),
             ),
-            child: const Icon(Icons.arrow_drop_down, size: 15, color: AppColors.onSurfaceVariant),
+            child: const Icon(Icons.arrow_drop_down, size: 16, color: AppColors.onSurfaceVariant),
           ),
         ),
       ],

@@ -758,8 +758,8 @@ class _JobFilterBarState extends State<JobFilterBar> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.currency_exchange,
-              size: 13,
+              Icons.swap_horiz,
+              size: 14,
               color: isConverted ? Colors.white : AppColors.matchGreen,
             ),
             const SizedBox(width: 4),

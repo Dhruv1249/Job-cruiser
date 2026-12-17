@@ -1833,7 +1833,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  const Icon(Icons.currency_exchange, size: 10, color: AppColors.matchGreen),
+                                  const Icon(Icons.swap_horiz, size: 11, color: AppColors.matchGreen),
                                 ],
                               ),
                             ),
