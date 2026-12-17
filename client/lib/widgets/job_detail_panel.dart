@@ -616,6 +616,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
           Wrap(
             spacing: 14,
             runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _buildBadge(Icons.location_on_outlined, widget.job.location),
               if (widget.job.isRemote)
@@ -844,7 +845,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     if (isPill) {
       final pillColor = color ?? AppColors.primary;
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        height: 26,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: pillColor.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(6),
@@ -863,6 +865,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
+                  height: 1.15,
                   fontWeight: FontWeight.w700,
                   color: pillColor,
                 ),

@@ -135,8 +135,33 @@ void main() {
         salaryPeriod: 'yearly',
         employmentType: 'full_time',
       );
-      expect(usJob.salaryText, equals('\$160k - \$200k'));
+      expect(usJob.salaryText, equals('\$160k - \$200k/yr'));
       expect(usJob.employmentTypeDisplay, equals('Full-Time'));
+    });
+
+    test('infers hourly period when salaryPeriod is null and amount is hourly rate', () {
+      const legacyHourlyJob = MatchedJob(
+        jobId: 'job-legacy-hr',
+        title: 'Data Engineer',
+        company: 'US Staffing',
+        location: 'Indianapolis, IN, USA',
+        isRemote: false,
+        source: 'indeed',
+        url: 'https://example.com/hr',
+        postedDate: '',
+        seniority: 'Mid',
+        summary: 'Data role.',
+        matchScore: 80,
+        matchReasoning: 'Good match',
+        techStack: ['SQL'],
+        isMatched: true,
+        salaryMin: 50,
+        salaryMax: 55,
+        currency: 'USD',
+        salaryPeriod: null,
+        employmentType: 'full_time',
+      );
+      expect(legacyHourlyJob.salaryText, equals('\$50 - \$55/hr'));
     });
 
     test('formats contract hourly salary correctly', () {

@@ -64,8 +64,20 @@ void main() {
       );
       expect(resToINR.isConverted, isTrue);
       expect(resToINR.effectiveCurrency, equals('INR'));
-      expect(resToINR.originalText, equals('\$100k'));
+      expect(resToINR.originalText, equals('\$100k/yr'));
       expect(resToINR.text, contains('₹85'));
+
+      final resHourlyInferred = CurrencyConverter.formatJobSalary(
+        salaryMin: 50,
+        salaryMax: 55,
+        originalCurrency: 'USD',
+        salaryPeriod: null,
+        targetCurrency: 'INR',
+        rates: sampleRates,
+      );
+      expect(resHourlyInferred.originalText, equals('\$50 - \$55/hr'));
+      expect(resHourlyInferred.text, startsWith('≈ ₹'));
+      expect(resHourlyInferred.text, endsWith('/hr'));
 
       final resStipendToUSD = CurrencyConverter.formatJobSalary(
         salaryMin: 42500,

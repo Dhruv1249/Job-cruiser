@@ -116,25 +116,33 @@ func liveAnnualizedSalarySQLExpr(preferMax bool) string {
 		CASE WHEN %s > 0 THEN
 			ROUND(
 				(%s)::numeric
-				* (CASE LOWER(COALESCE(j.salary_period, 'yearly'))
-					WHEN 'hourly' THEN 2080.0
-					WHEN 'hour' THEN 2080.0
-					WHEN 'hr' THEN 2080.0
-					WHEN 'daily' THEN 260.0
-					WHEN 'day' THEN 260.0
-					WHEN 'weekly' THEN 52.0
-					WHEN 'week' THEN 52.0
-					WHEN 'wk' THEN 52.0
-					WHEN 'monthly' THEN 12.0
-					WHEN 'month' THEN 12.0
-					WHEN 'mo' THEN 12.0
-					WHEN 'stipend' THEN 12.0
+				* (CASE
+					WHEN NULLIF(LOWER(TRIM(COALESCE(j.salary_period, ''))), '') IS NOT NULL THEN
+						CASE LOWER(TRIM(j.salary_period))
+							WHEN 'hourly' THEN 2080.0
+							WHEN 'hour' THEN 2080.0
+							WHEN 'hr' THEN 2080.0
+							WHEN 'daily' THEN 260.0
+							WHEN 'day' THEN 260.0
+							WHEN 'weekly' THEN 52.0
+							WHEN 'week' THEN 52.0
+							WHEN 'wk' THEN 52.0
+							WHEN 'monthly' THEN 12.0
+							WHEN 'month' THEN 12.0
+							WHEN 'mo' THEN 12.0
+							WHEN 'stipend' THEN 12.0
+							ELSE 1.0
+						END
+					WHEN UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD')) = 'INR' THEN
+						CASE WHEN %s <= 2500 THEN 2080.0 WHEN %s < 200000 THEN 12.0 ELSE 1.0 END
+					WHEN UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD')) IN ('USD', 'EUR', 'GBP', 'CAD', 'AUD', 'SGD', 'CHF') THEN
+						CASE WHEN %s <= 300 THEN 2080.0 WHEN %s <= 15000 THEN 12.0 ELSE 1.0 END
 					ELSE 1.0
 				END)
 				/ COALESCE(NULLIF(fx.rate_from_usd, 0), 1.0)::numeric
 			)::int
 		ELSE 0 END
-	)`, usdCol, rawCol, rawCol)
+	)`, usdCol, rawCol, rawCol, rawCol, rawCol, rawCol, rawCol)
 }
 
 /*
@@ -1174,13 +1182,45 @@ func populateJobUSDSalariesOnTheFly(job *MatchedJobResponse, fxRates map[string]
 	if job == nil {
 		return
 	}
-	period := "yearly"
-	if job.SalaryPeriod != nil && strings.TrimSpace(*job.SalaryPeriod) != "" {
-		period = strings.TrimSpace(*job.SalaryPeriod)
-	}
-	currency := strings.TrimSpace(job.Currency)
+	currency := strings.ToUpper(strings.TrimSpace(job.Currency))
 	if currency == "" {
 		currency = "USD"
+	}
+	period := ""
+	if job.SalaryPeriod != nil && strings.TrimSpace(*job.SalaryPeriod) != "" {
+		period = strings.TrimSpace(*job.SalaryPeriod)
+	} else {
+		refVal := 0
+		if job.SalaryMax != nil && *job.SalaryMax > 0 {
+			refVal = *job.SalaryMax
+		} else if job.SalaryMin != nil && *job.SalaryMin > 0 {
+			refVal = *job.SalaryMin
+		}
+		if refVal > 0 {
+			if currency == "INR" {
+				if refVal <= 2500 {
+					period = "hourly"
+				} else if refVal < 200000 {
+					period = "monthly"
+				} else {
+					period = "yearly"
+				}
+			} else if currency == "USD" || currency == "EUR" || currency == "GBP" || currency == "CAD" || currency == "AUD" || currency == "SGD" || currency == "CHF" {
+				if refVal <= 300 {
+					period = "hourly"
+				} else if refVal <= 15000 {
+					period = "monthly"
+				} else {
+					period = "yearly"
+				}
+			} else {
+				period = "yearly"
+			}
+			inferredPeriod := period
+			job.SalaryPeriod = &inferredPeriod
+		} else {
+			period = "yearly"
+		}
 	}
 	if job.SalaryMin != nil && *job.SalaryMin > 0 && (job.SalaryMinUSD == nil || *job.SalaryMinUSD <= 0) {
 		usd := services.NormalizeAnnualSalaryToUSD(*job.SalaryMin, currency, period, fxRates)
