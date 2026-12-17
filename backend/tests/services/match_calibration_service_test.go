@@ -22,7 +22,11 @@ func TestFormatCalibrationForPrompt(t *testing.T) {
 		PositiveSkills:   []string{"Go", "PostgreSQL", "Kafka"},
 		PreferredModels:  []string{"remote", "hybrid"},
 		DismissedPatterns: []string{"WordPress / PHP", "Sales Engineer"},
-		DismissedSources: []string{"indeed"},
+		DismissedSources:  []string{"indeed"},
+		GoodFeedbackCount: 4,
+		BadFeedbackCount:  3,
+		GoodFeedbackRoles: []string{"Go Systems Engineer", "Platform Engineer"},
+		BadFeedbackPatterns: []string{"Junior Meta Ads Specialist", "Performance Marketing Specialist"},
 	}
 
 	rendered := services.FormatCalibrationForPrompt(summary)
@@ -31,6 +35,9 @@ func TestFormatCalibrationForPrompt(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "WordPress / PHP") || !strings.Contains(rendered, "84.5%") {
 		t.Fatalf("expected dismissed patterns and avg score in calibration prompt, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Go Systems Engineer") || !strings.Contains(rendered, "Junior Meta Ads Specialist") {
+		t.Fatalf("expected explicit Good/Bad feedback roles in calibration prompt, got:\n%s", rendered)
 	}
 
 	emptySummary := services.UserMatchCalibrationSummary{}

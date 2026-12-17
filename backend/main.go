@@ -245,6 +245,7 @@ func main() {
 		protected.POST("/jobs/:id/view", jobHandler.MarkJobViewed)
 		protected.POST("/jobs/:id/dismiss", jobHandler.DismissJob)
 		protected.POST("/jobs/:id/undismiss", jobHandler.UndismissJob)
+		protected.POST("/jobs/:id/feedback", jobHandler.SubmitMatchFeedback)
 		protected.POST("/preferences", prefHandler.UpdatePreferences)
 		protected.GET("/preferences", prefHandler.GetPreferences)
 		protected.POST("/user/profile", prefHandler.UpdateProfile)

@@ -642,6 +642,23 @@ class ApiService {
     }
   }
 
+  /// Records explicit positive ('good'), negative ('bad'), or cleared ('clear') match feedback for AI calibration.
+  Future<bool> submitMatchFeedback(String jobId, String feedback, {String reason = ''}) async {
+    try {
+      final response = await _dio.post(
+        '/jobs/$jobId/feedback',
+        data: {
+          'feedback': feedback,
+          'reason': reason,
+        },
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      _logger.e(e);
+      return false;
+    }
+  }
+
   /// Fetches current AI match engine status (whether background processing is active).
   Future<Map<String, dynamic>> fetchMatchStatus() async {
     try {

@@ -261,3 +261,66 @@ func (h *JobHandler) UndismissJob(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "Job restored successfully", "job_id": jobID})
 }
+
+type matchFeedbackRequest struct {
+	Feedback string `json:"feedback"`
+	Reason   string `json:"reason"`
+}
+
+/*
+SubmitMatchFeedback records explicit positive ('good') or negative ('bad') AI match quality feedback for calibration.
+*/
+func (h *JobHandler) SubmitMatchFeedback(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	jobID := strings.TrimSpace(c.Param("id"))
+	if jobID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Job ID required"})
+		return
+	}
+
+	var req matchFeedbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid feedback payload"})
+		return
+	}
+
+	normalized := strings.ToLower(strings.TrimSpace(req.Feedback))
+	if normalized == "clear" || normalized == "none" {
+		normalized = ""
+	}
+	if normalized != "" && normalized != "good" && normalized != "bad" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Feedback must be 'good', 'bad', or 'clear'"})
+		return
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if len(reason) > 300 {
+		reason = reason[:300]
+	}
+
+	query := `
+		INSERT INTO user_job_matches (user_id, job_id, user_feedback, feedback_reason, feedback_at)
+		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+		ON CONFLICT (user_id, job_id)
+		DO UPDATE SET
+			user_feedback = EXCLUDED.user_feedback,
+			feedback_reason = EXCLUDED.feedback_reason,
+			feedback_at = CURRENT_TIMESTAMP;
+	`
+	if _, err := h.DB.Exec(c.Request.Context(), query, userID, jobID, normalized, reason); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save match feedback"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":         "Match feedback recorded",
+		"job_id":          jobID,
+		"user_feedback":   normalized,
+		"feedback_reason": reason,
+	})
+}

@@ -118,5 +118,37 @@ void main() {
       expect(find.text('Open Tailored Documents'), findsOneWidget);
       expect(find.text('Tailor Application'), findsNothing);
     });
+
+    testWidgets('renders Good Match and Bad Match fine-tuning feedback buttons and toggles state', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      String? capturedFeedback;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: JobDetailPanel(
+              job: sampleJob,
+              onFeedbackChanged: (val) => capturedFeedback = val,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Fine-tune AI matching:'), findsOneWidget);
+      expect(find.text('Good Match'), findsOneWidget);
+      expect(find.text('Bad Match'), findsOneWidget);
+
+      await tester.tap(find.text('Good Match'));
+      await tester.pump();
+      expect(capturedFeedback, equals('good'));
+
+      await tester.tap(find.text('Bad Match'));
+      await tester.pump();
+      expect(capturedFeedback, equals('bad'));
+
+      await tester.pumpAndSettle();
+    });
   });
 }

@@ -1086,6 +1086,15 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                             _selectedJob = _selectedJob?.copyWith(applicationStatus: newStatus);
                           });
                         },
+                        onFeedbackChanged: (newFeedback) {
+                          setState(() {
+                            final idx = _matchedJobs.indexWhere((j) => j.jobId == _selectedJob!.jobId);
+                            if (idx != -1) {
+                              _matchedJobs[idx] = _matchedJobs[idx].copyWith(userFeedback: newFeedback);
+                            }
+                            _selectedJob = _selectedJob?.copyWith(userFeedback: newFeedback);
+                          });
+                        },
                         onJobDismissed: (dismissedJob) {
                           setState(() {
                             _matchedJobs.removeWhere((j) => j.jobId == dismissedJob.jobId);

@@ -36,6 +36,8 @@ class MatchedJob {
     this.salaryMaxUSD,
     this.notificationCriteriaMet = true,
     this.isEasyApply = false,
+    this.userFeedback = '',
+    this.feedbackReason = '',
   });
 
   final String jobId;
@@ -70,6 +72,8 @@ class MatchedJob {
   final int? salaryMaxUSD;
   final bool notificationCriteriaMet;
   final bool isEasyApply;
+  final String userFeedback;
+  final String feedbackReason;
 
   /// Formats the company name and job description for copying to the clipboard.
   String get copyableText {
@@ -99,6 +103,8 @@ class MatchedJob {
     int? salaryMaxUSD,
     bool? notificationCriteriaMet,
     bool? isEasyApply,
+    String? userFeedback,
+    String? feedbackReason,
   }) {
     return MatchedJob(
       jobId: jobId,
@@ -133,6 +139,8 @@ class MatchedJob {
       salaryMaxUSD: salaryMaxUSD ?? this.salaryMaxUSD,
       notificationCriteriaMet: notificationCriteriaMet ?? this.notificationCriteriaMet,
       isEasyApply: isEasyApply ?? this.isEasyApply,
+      userFeedback: userFeedback ?? this.userFeedback,
+      feedbackReason: feedbackReason ?? this.feedbackReason,
     );
   }
 
@@ -191,6 +199,8 @@ class MatchedJob {
       salaryMaxUSD: (json['salary_max_usd'] as num?)?.toInt(),
       notificationCriteriaMet: json['notification_criteria_met'] as bool? ?? true,
       isEasyApply: json['is_easy_apply'] as bool? ?? false,
+      userFeedback: (json['user_feedback'] as String? ?? '').toLowerCase(),
+      feedbackReason: json['feedback_reason'] as String? ?? '',
     );
   }
 

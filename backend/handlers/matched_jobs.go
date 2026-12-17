@@ -67,6 +67,8 @@ type MatchedJobResponse struct {
 	SalaryMaxUSD            *int     `json:"salary_max_usd"`
 	NotificationCriteriaMet bool     `json:"notification_criteria_met"`
 	IsEasyApply             bool     `json:"is_easy_apply"`
+	UserFeedback            string   `json:"user_feedback"`
+	FeedbackReason          string   `json:"feedback_reason"`
 }
 
 /*
@@ -426,7 +428,9 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 			j.salary_min_usd,
 			j.salary_max_usd,
 			COALESCE(ujm.notification_criteria_met, true) AS notification_criteria_met,
-			COALESCE(j.is_easy_apply, false) AS is_easy_apply
+			COALESCE(j.is_easy_apply, false) AS is_easy_apply,
+			COALESCE(ujm.user_feedback, '') AS user_feedback,
+			COALESCE(ujm.feedback_reason, '') AS feedback_reason
 		FROM paged_jobs pj
 		JOIN jobs j ON j.id = pj.job_id
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
@@ -609,6 +613,8 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 			&job.SalaryMaxUSD,
 			&job.NotificationCriteriaMet,
 			&job.IsEasyApply,
+			&job.UserFeedback,
+			&job.FeedbackReason,
 		); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to scan matched job row: " + err.Error()})
 			return
@@ -1111,7 +1117,9 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 			j.salary_min_usd,
 			j.salary_max_usd,
 			COALESCE(ujm.notification_criteria_met, true) AS notification_criteria_met,
-			COALESCE(j.is_easy_apply, false) AS is_easy_apply
+			COALESCE(j.is_easy_apply, false) AS is_easy_apply,
+			COALESCE(ujm.user_feedback, '') AS user_feedback,
+			COALESCE(ujm.feedback_reason, '') AS feedback_reason
 		FROM jobs j
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
 		LEFT JOIN companies comp ON j.company_id = comp.id
@@ -1158,6 +1166,8 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 		&job.SalaryMaxUSD,
 		&job.NotificationCriteriaMet,
 		&job.IsEasyApply,
+		&job.UserFeedback,
+		&job.FeedbackReason,
 	)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})

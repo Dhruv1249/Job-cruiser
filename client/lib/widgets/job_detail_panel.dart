@@ -17,6 +17,7 @@ class JobDetailPanel extends StatefulWidget {
     required this.job,
     this.onStatusChanged,
     this.onJobDismissed,
+    this.onFeedbackChanged,
     this.showBackButton = false,
     this.onBackPressed,
     this.isAdmin,
@@ -27,6 +28,7 @@ class JobDetailPanel extends StatefulWidget {
   final MatchedJob job;
   final Function(String status)? onStatusChanged;
   final Function(MatchedJob job)? onJobDismissed;
+  final Function(String feedback)? onFeedbackChanged;
   final bool showBackButton;
   final VoidCallback? onBackPressed;
   final bool? isAdmin;
@@ -41,9 +43,11 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   final ApiService _apiService = ApiService();
   bool _isSaving = false;
   bool _isTailoring = false;
+  bool _isSubmittingFeedback = false;
   late String _currentStatus;
   late bool _hasTailoredDocs;
   late bool _isAdmin;
+  late String _userFeedback;
   late Map<String, double> _fxRates;
   late String _displayCurrency;
 
@@ -52,6 +56,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     super.initState();
     _currentStatus = widget.job.applicationStatus;
     _hasTailoredDocs = widget.job.hasTailoredDocs;
+    _userFeedback = widget.job.userFeedback;
     _isAdmin = widget.isAdmin ?? ApiService.isMasterAdmin;
     _fxRates = widget.fxRates.isNotEmpty
         ? Map<String, double>.from(widget.fxRates)
@@ -83,10 +88,56 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     if (oldWidget.job.jobId != widget.job.jobId) {
       _currentStatus = widget.job.applicationStatus;
       _hasTailoredDocs = widget.job.hasTailoredDocs;
+      _userFeedback = widget.job.userFeedback;
       _displayCurrency = widget.initialDisplayCurrency;
       if (widget.job.jobId.isNotEmpty) {
         _apiService.markJobAsViewed(widget.job.jobId);
       }
+    }
+  }
+
+  Future<void> _handleMatchFeedback(String clickedFeedback) async {
+    final nextFeedback = _userFeedback == clickedFeedback ? '' : clickedFeedback;
+    final previousFeedback = _userFeedback;
+    setState(() {
+      _userFeedback = nextFeedback;
+      _isSubmittingFeedback = true;
+    });
+    widget.onFeedbackChanged?.call(nextFeedback);
+
+    final ok = await _apiService.submitMatchFeedback(
+      widget.job.jobId,
+      nextFeedback.isEmpty ? 'clear' : nextFeedback,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isSubmittingFeedback = false;
+      if (!ok) {
+        _userFeedback = previousFeedback;
+      }
+    });
+    if (!ok) {
+      widget.onFeedbackChanged?.call(previousFeedback);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to save AI calibration feedback'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } else {
+      final msg = nextFeedback == 'good'
+          ? 'Saved as Good Match — future AI batches will prioritize similar roles.'
+          : nextFeedback == 'bad'
+              ? 'Saved as Bad Match — future AI batches will down-rank similar roles.'
+              : 'Match calibration feedback cleared.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     }
   }
 
@@ -993,7 +1044,101 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                   .toList(),
             ),
           ],
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: AppColors.outlineVariant),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: const [
+                  Icon(Icons.tune, size: 15, color: AppColors.secondary),
+                  SizedBox(width: 6),
+                  Text(
+                    'Fine-tune AI matching:',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _buildFeedbackPillButton(
+                    label: 'Good Match',
+                    feedbackKey: 'good',
+                    activeIcon: Icons.thumb_up,
+                    inactiveIcon: Icons.thumb_up_outlined,
+                    activeColor: AppColors.matchGreen,
+                  ),
+                  _buildFeedbackPillButton(
+                    label: 'Bad Match',
+                    feedbackKey: 'bad',
+                    activeIcon: Icons.thumb_down,
+                    inactiveIcon: Icons.thumb_down_outlined,
+                    activeColor: AppColors.error,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildFeedbackPillButton({
+    required String label,
+    required String feedbackKey,
+    required IconData activeIcon,
+    required IconData inactiveIcon,
+    required Color activeColor,
+  }) {
+    final isSelected = _userFeedback == feedbackKey;
+    return InkWell(
+      onTap: _isSubmittingFeedback ? null : () => _handleMatchFeedback(feedbackKey),
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isSelected ? activeColor.withValues(alpha: 0.14) : AppColors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isSelected ? activeColor : AppColors.outlineVariant,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(
+              isSelected ? activeIcon : inactiveIcon,
+              size: 14,
+              color: isSelected ? activeColor : AppColors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.15,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                color: isSelected ? activeColor : AppColors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
