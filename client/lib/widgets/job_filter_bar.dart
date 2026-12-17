@@ -2,7 +2,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../models/job_filter_state.dart';
-import '../utils/currency_converter.dart';
 
 /// Compact, horizontal quick filter chip bar with mouse wheel, drag, and arrow navigation scrolling support.
 class JobFilterBar extends StatefulWidget {
@@ -11,17 +10,11 @@ class JobFilterBar extends StatefulWidget {
     required this.filterState,
     required this.onFilterChanged,
     required this.onOpenFilterDialog,
-    this.displayCurrency = 'ORIGINAL',
-    this.availableCurrencies = CurrencyConverter.popularCurrencies,
-    this.onDisplayCurrencyChanged,
   });
 
   final JobFilterState filterState;
   final ValueChanged<JobFilterState> onFilterChanged;
   final VoidCallback onOpenFilterDialog;
-  final String displayCurrency;
-  final List<String> availableCurrencies;
-  final ValueChanged<String>? onDisplayCurrencyChanged;
 
   @override
   State<JobFilterBar> createState() => _JobFilterBarState();
@@ -124,10 +117,6 @@ class _JobFilterBarState extends State<JobFilterBar> {
                       _buildRecencyPresetChip(isCustomRecency),
                       const SizedBox(width: 6),
                       _buildViewStatusChip(),
-                      if (widget.onDisplayCurrencyChanged != null) ...[
-                        const SizedBox(width: 6),
-                        _buildDisplayCurrencyChip(),
-                      ],
                       if (!widget.filterState.isDefault) ...[
                         const SizedBox(width: 8),
                         _buildClearAllChip(),
@@ -704,78 +693,6 @@ class _JobFilterBarState extends State<JobFilterBar> {
               Icons.arrow_drop_down,
               size: 16,
               color: isSourceActive ? Colors.white : AppColors.onSurfaceVariant,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDisplayCurrencyChip() {
-    final activeCur = widget.displayCurrency.toUpperCase().trim();
-    final isConverted = activeCur.isNotEmpty && activeCur != 'ORIGINAL';
-    final label = isConverted ? 'Currency: $activeCur' : 'Currency: Original';
-    final currencies = widget.availableCurrencies.isNotEmpty
-        ? widget.availableCurrencies
-        : CurrencyConverter.popularCurrencies;
-
-    return PopupMenuButton<String>(
-      tooltip: 'Convert job salaries on the fly',
-      position: PopupMenuPosition.under,
-      offset: const Offset(0, 6),
-      constraints: const BoxConstraints(maxHeight: 340),
-      color: AppColors.surfaceContainerLowest,
-      surfaceTintColor: Colors.transparent,
-      elevation: 6,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      onSelected: (selected) {
-        widget.onDisplayCurrencyChanged?.call(selected);
-      },
-      itemBuilder: (context) => [
-        const PopupMenuItem(
-          value: 'ORIGINAL',
-          child: Text('Original Currency (Job Exact)'),
-        ),
-        const PopupMenuDivider(),
-        ...currencies.map(
-          (code) => PopupMenuItem(
-            value: code,
-            child: Text('$code (${CurrencyConverter.currencySymbol(code).trim()})'),
-          ),
-        ),
-      ],
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: isConverted ? AppColors.matchGreen : AppColors.surfaceContainerLowest,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isConverted ? AppColors.matchGreen : AppColors.outlineVariant,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.swap_horiz,
-              size: 14,
-              color: isConverted ? Colors.white : AppColors.matchGreen,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: isConverted ? Colors.white : AppColors.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 16,
-              color: isConverted ? Colors.white : AppColors.onSurfaceVariant,
             ),
           ],
         ),

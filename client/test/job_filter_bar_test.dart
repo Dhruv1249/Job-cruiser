@@ -130,19 +130,17 @@ void main() {
       expect((leftArrowCenterY - chipCenterY).abs(), lessThanOrEqualTo(2.0));
     });
 
-    testWidgets('opens filter dropdown below chip bar without hiding chips and supports currency toggle', (tester) async {
+    testWidgets('opens filter dropdown below chip bar without hiding chips', (tester) async {
       const defaultState = JobFilterState();
-      String? selectedDisplayCur;
+      JobFilterState? updated;
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: JobFilterBar(
               filterState: defaultState,
-              onFilterChanged: (_) {},
+              onFilterChanged: (s) => updated = s,
               onOpenFilterDialog: () {},
-              displayCurrency: 'ORIGINAL',
-              onDisplayCurrencyChanged: (cur) => selectedDisplayCur = cur,
             ),
           ),
         ),
@@ -158,14 +156,7 @@ void main() {
       await tester.tap(find.text('LinkedIn'));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('Currency: Original'));
-      await tester.tap(find.text('Currency: Original'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('INR (₹)'));
-      await tester.pumpAndSettle();
-
-      expect(selectedDisplayCur, equals('INR'));
+      expect(updated?.source, equals('linkedin'));
     });
 
     testWidgets('JobFilterDialog allows typing a currency code in Filter Currency', (tester) async {

@@ -1038,14 +1038,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         filterState: _filterState,
                         onFilterChanged: _onFilterStateUpdated,
                         onOpenFilterDialog: _openFilterSettings,
-                        displayCurrency: _displayCurrency,
-                        availableCurrencies: CurrencyConverter.availableCurrencies(_fxRates),
-                        onDisplayCurrencyChanged: (cur) {
-                          setState(() {
-                            _displayCurrency = cur;
-                            _perJobCurrencyOverride.clear();
-                          });
-                        },
                       ),
                       const Divider(height: 1, color: AppColors.outlineVariant),
                       Expanded(
@@ -1173,14 +1165,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             filterState: _filterState,
             onFilterChanged: _onFilterStateUpdated,
             onOpenFilterDialog: _openFilterSettings,
-            displayCurrency: _displayCurrency,
-            availableCurrencies: CurrencyConverter.availableCurrencies(_fxRates),
-            onDisplayCurrencyChanged: (cur) {
-              setState(() {
-                _displayCurrency = cur;
-                _perJobCurrencyOverride.clear();
-              });
-            },
           ),
           const Divider(height: 1, color: AppColors.outlineVariant),
           Expanded(
