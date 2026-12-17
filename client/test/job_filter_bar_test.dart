@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/models/job_filter_state.dart';
 import 'package:flutter_app/widgets/job_filter_bar.dart';
+import 'package:flutter_app/widgets/job_filter_dialog.dart';
 
 void main() {
   group('JobFilterBar widget tests', () {
@@ -117,10 +118,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+      final chipCenterY = tester.getRect(find.text('All Filters')).center.dy;
+      final rightArrowCenterY = tester.getRect(find.byIcon(Icons.chevron_right)).center.dy;
+      expect((rightArrowCenterY - chipCenterY).abs(), lessThanOrEqualTo(2.0));
+
       await tester.tap(find.byIcon(Icons.chevron_right));
       await tester.pumpAndSettle();
 
       expect(find.byIcon(Icons.chevron_left), findsOneWidget);
+      final leftArrowCenterY = tester.getRect(find.byIcon(Icons.chevron_left)).center.dy;
+      expect((leftArrowCenterY - chipCenterY).abs(), lessThanOrEqualTo(2.0));
     });
 
     testWidgets('opens filter dropdown below chip bar without hiding chips and supports currency toggle', (tester) async {
@@ -159,6 +166,39 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(selectedDisplayCur, equals('INR'));
+    });
+
+    testWidgets('JobFilterDialog allows typing a currency code in Filter Currency', (tester) async {
+      JobFilterState? applied;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 700,
+              width: 560,
+              child: JobFilterDialog(
+                initialFilterState: const JobFilterState(),
+                fxRates: const {'USD': 1.0, 'INR': 85.0, 'EUR': 0.92},
+                onApply: (s) => applied = s,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final currencyField = find.descendant(
+        of: find.byType(DropdownMenu<String>),
+        matching: find.byType(TextField),
+      );
+      await tester.ensureVisible(currencyField);
+      await tester.enterText(currencyField, 'INR');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Apply Filters'));
+      await tester.pumpAndSettle();
+
+      expect(applied, isNotNull);
+      expect(applied!.salaryCurrency, equals('INR'));
     });
   });
 }

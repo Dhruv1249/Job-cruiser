@@ -794,6 +794,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
           tooltip: 'Pick any currency',
           position: PopupMenuPosition.under,
           offset: const Offset(0, 6),
+          constraints: const BoxConstraints(maxHeight: 340),
           color: AppColors.surfaceContainerLowest,
           surfaceTintColor: Colors.transparent,
           elevation: 6,

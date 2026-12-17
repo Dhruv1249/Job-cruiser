@@ -100,6 +100,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
   late bool _criteriaMetOnly;
   late TextEditingController _customTimeController;
   late TextEditingController _salaryMinController;
+  late TextEditingController _currencySearchController;
 
   final List<int?> _recencyPresets = [null, 6, 12, 24, 48, 72, 168, 336];
 
@@ -129,6 +130,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
         : 'yearly';
     final initialSal = initial.salaryMin ?? initial.salaryMinUSD ?? 0;
     _salaryMinController = TextEditingController(text: initialSal > 0 ? initialSal.toString() : '');
+    _currencySearchController = TextEditingController(text: _salaryCurrency);
     _salaryDisclosedOnly = initial.salaryDisclosedOnly;
     _maxRequiredYoE = initial.maxRequiredYoE;
     _easyApplyOnly = initial.easyApplyOnly;
@@ -156,6 +158,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
   void dispose() {
     _customTimeController.dispose();
     _salaryMinController.dispose();
+    _currencySearchController.dispose();
     super.dispose();
   }
 
@@ -174,6 +177,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       _selectedEmploymentTypes.clear();
       _selectedSeniorities.clear();
       _salaryCurrency = 'USD';
+      _currencySearchController.text = 'USD';
       _salaryPeriod = 'yearly';
       _salaryMinController.clear();
       _salaryDisclosedOnly = false;
@@ -204,12 +208,15 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       }
     }
 
+    final currencies = CurrencyConverter.availableCurrencies(_fxRates);
+    final typedCurrency = _currencySearchController.text.trim().toUpperCase();
+    final resolvedCurrency = currencies.contains(typedCurrency) ? typedCurrency : _salaryCurrency;
     final parsedMin = int.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
     final cleanSalaryMin = parsedMin > 0 ? parsedMin : null;
     final convertedUSD = cleanSalaryMin != null
         ? CurrencyConverter.convertToAnnualUSD(
             amount: cleanSalaryMin.toDouble(),
-            currency: _salaryCurrency,
+            currency: resolvedCurrency,
             period: _salaryPeriod,
             rates: _fxRates,
           ).round()
@@ -229,7 +236,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       employmentTypes: _selectedEmploymentTypes.toList(),
       seniorities: _selectedSeniorities.toList(),
       salaryMin: () => cleanSalaryMin,
-      salaryCurrency: _salaryCurrency,
+      salaryCurrency: resolvedCurrency,
       salaryPeriod: _salaryPeriod,
       salaryMinUSD: () => (convertedUSD != null && convertedUSD > 0) ? convertedUSD : null,
       salaryDisclosedOnly: _salaryDisclosedOnly,
@@ -288,7 +295,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
                 const SizedBox(height: 8),
                 _buildSenioritiesAndYoESelector(),
                 const SizedBox(height: 20),
-                _buildSectionTitle('Compensation (Annualized USD Equivalent)'),
+                _buildSectionTitle('Compensation & Live FX Filter'),
                 const SizedBox(height: 8),
                 _buildCompensationFilterSelector(),
                 const SizedBox(height: 20),
@@ -945,32 +952,59 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
         Row(
           children: [
             Expanded(
-              child: DropdownButtonFormField<String>(
-                initialValue: selectedCur,
-                decoration: const InputDecoration(
-                  labelText: 'Filter Currency',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+              child: LayoutBuilder(
+                builder: (ctx, boxConstraints) => DropdownMenu<String>(
+                  width: boxConstraints.maxWidth,
+                  menuHeight: 260,
+                  controller: _currencySearchController,
+                  initialSelection: selectedCur,
+                  enableFilter: true,
+                  enableSearch: true,
+                  requestFocusOnTap: true,
+                  label: const Text('Filter Currency'),
+                  inputDecorationTheme: const InputDecorationTheme(
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  ),
+                  menuStyle: const MenuStyle(
+                    backgroundColor: WidgetStatePropertyAll(AppColors.surfaceContainerLowest),
+                    surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+                  ),
+                  dropdownMenuEntries: currencies.map((code) {
+                    final sym = CurrencyConverter.currencySymbol(code).trim();
+                    return DropdownMenuEntry<String>(
+                      value: code,
+                      label: code,
+                      trailingIcon: sym != code
+                          ? Text(
+                              sym,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.onSurfaceVariant,
+                              ),
+                            )
+                          : null,
+                    );
+                  }).toList(),
+                  onSelected: (newCur) {
+                    if (newCur == null || newCur == _salaryCurrency) return;
+                    final prevAmount = double.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
+                    setState(() {
+                      if (prevAmount > 0) {
+                        final converted = CurrencyConverter.convertAmount(
+                          amount: prevAmount,
+                          fromCurrency: _salaryCurrency,
+                          toCurrency: newCur,
+                          rates: _fxRates,
+                        ).round();
+                        _salaryMinController.text = converted > 0 ? converted.toString() : '';
+                      }
+                      _salaryCurrency = newCur;
+                    });
+                  },
                 ),
-                items: currencies
-                    .map((code) => DropdownMenuItem(value: code, child: Text(code)))
-                    .toList(),
-                onChanged: (newCur) {
-                  if (newCur == null || newCur == _salaryCurrency) return;
-                  final prevAmount = double.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
-                  setState(() {
-                    if (prevAmount > 0) {
-                      final converted = CurrencyConverter.convertAmount(
-                        amount: prevAmount,
-                        fromCurrency: _salaryCurrency,
-                        toCurrency: newCur,
-                        rates: _fxRates,
-                      ).round();
-                      _salaryMinController.text = converted > 0 ? converted.toString() : '';
-                    }
-                    _salaryCurrency = newCur;
-                  });
-                },
               ),
             ),
             const SizedBox(width: 10),
@@ -981,6 +1015,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
                   labelText: 'Period',
                   border: OutlineInputBorder(),
                   isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                 ),
                 items: CurrencyConverter.supportedPeriods
                     .map((p) => DropdownMenuItem(value: p, child: Text(CurrencyConverter.periodLabel(p))))

@@ -101,35 +101,39 @@ class _JobFilterBarState extends State<JobFilterBar> {
             }
           },
           child: Stack(
+            alignment: Alignment.centerLeft,
             children: [
-              SingleChildScrollView(
-                controller: _scrollController,
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    _buildAllFiltersButton(activeCount),
-                    const SizedBox(width: 8),
-                    _buildSourceChip(),
-                    const SizedBox(width: 6),
-                    _buildQuickSortChip(),
-                    const SizedBox(width: 6),
-                    _buildScopeSelectorChip(),
-                    const SizedBox(width: 6),
-                    _buildScorePresetChip(isCustomScore),
-                    const SizedBox(width: 6),
-                    _buildRecencyPresetChip(isCustomRecency),
-                    const SizedBox(width: 6),
-                    _buildViewStatusChip(),
-                    if (widget.onDisplayCurrencyChanged != null) ...[
-                      const SizedBox(width: 6),
-                      _buildDisplayCurrencyChip(),
-                    ],
-                    if (!widget.filterState.isDefault) ...[
+              Center(
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      _buildAllFiltersButton(activeCount),
                       const SizedBox(width: 8),
-                      _buildClearAllChip(),
+                      _buildSourceChip(),
+                      const SizedBox(width: 6),
+                      _buildQuickSortChip(),
+                      const SizedBox(width: 6),
+                      _buildScopeSelectorChip(),
+                      const SizedBox(width: 6),
+                      _buildScorePresetChip(isCustomScore),
+                      const SizedBox(width: 6),
+                      _buildRecencyPresetChip(isCustomRecency),
+                      const SizedBox(width: 6),
+                      _buildViewStatusChip(),
+                      if (widget.onDisplayCurrencyChanged != null) ...[
+                        const SizedBox(width: 6),
+                        _buildDisplayCurrencyChip(),
+                      ],
+                      if (!widget.filterState.isDefault) ...[
+                        const SizedBox(width: 8),
+                        _buildClearAllChip(),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
               if (_canScrollLeft)
@@ -231,6 +235,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
         minimumSize: const Size(0, 32),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       ),
     );
@@ -484,6 +489,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
       tooltip: 'Filter by posting date',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
+      constraints: const BoxConstraints(maxHeight: 320),
       color: AppColors.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
       elevation: 6,
@@ -635,6 +641,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
       tooltip: 'Filter by job source',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
+      constraints: const BoxConstraints(maxHeight: 340),
       color: AppColors.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
       elevation: 6,
@@ -716,6 +723,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
       tooltip: 'Convert job salaries on the fly',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
+      constraints: const BoxConstraints(maxHeight: 340),
       color: AppColors.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
       elevation: 6,
@@ -780,6 +788,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
     return ActionChip(
       avatar: const Icon(Icons.close, size: 14, color: AppColors.error),
       label: const Text('Reset'),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       labelStyle: const TextStyle(
         fontSize: 11,
         fontWeight: FontWeight.w700,
