@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 
 /// Anchored popup menu button whose surface and menu items fade and scale as a single synchronized unit.
 class AppPopupMenuButton<T> extends StatefulWidget {
@@ -172,11 +173,18 @@ class _UnifiedPopupMenuRoute<T> extends PopupRoute<T> {
       elevation: elevation,
       shape: shape,
       clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: IntrinsicWidth(
-          stepWidth: 56.0,
-          child: ListBody(children: items),
+      child: Semantics(
+        scopesRoute: true,
+        namesRoute: true,
+        explicitChildNodes: true,
+        role: SemanticsRole.menu,
+        label: MaterialLocalizations.of(context).popupMenuLabel,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: IntrinsicWidth(
+            stepWidth: 56.0,
+            child: ListBody(children: items),
+          ),
         ),
       ),
     );
