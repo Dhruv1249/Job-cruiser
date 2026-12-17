@@ -194,7 +194,11 @@ func main() {
 	profileSyncService.StartBackgroundSyncScheduler(context.Background())
 
 	retentionService := services.NewRetentionService(databasePool)
+	_ = retentionService.BackfillArchivedStatsFromHistory(context.Background())
 	retentionService.StartBackgroundRetentionScheduler(context.Background())
+	currencyService := services.NewCurrencyService(databasePool, "")
+	currencyService.StartBackgroundRefresh(context.Background())
+	adminHandler.StartScraperStatsRefresher(context.Background())
 
 	webRouter := gin.Default()
 	webRouter.Use(middleware.CORSMiddleware())
@@ -234,8 +238,10 @@ func main() {
 		protected.POST("/auth/refresh", authHandler.RefreshToken)
 		protected.GET("/jobs", jobHandler.GetJobs)
 		protected.GET("/jobs/matched", matchedJobsHandler.GetMatchedJobs)
+		protected.GET("/jobs/matched/stats", matchedJobsHandler.GetMatchedJobsStats)
 		protected.GET("/jobs/match-status", matchedJobsHandler.GetMatchStatus)
 		protected.GET("/jobs/:id", matchedJobsHandler.GetMatchedJobByID)
+		protected.GET("/currencies/rates", prefHandler.GetCurrencyRates)
 		protected.POST("/jobs/:id/view", jobHandler.MarkJobViewed)
 		protected.POST("/jobs/:id/dismiss", jobHandler.DismissJob)
 		protected.POST("/jobs/:id/undismiss", jobHandler.UndismissJob)
@@ -246,6 +252,7 @@ func main() {
 		protected.POST("/overleaf/config", prefHandler.UpdateOverleafConfig)
 		protected.GET("/overleaf/config", prefHandler.GetOverleafConfig)
 		protected.POST("/overleaf/sync-profile", prefHandler.SyncProfileToOverleaf)
+		protected.POST("/overleaf/pull-profile", prefHandler.PullProfileFromOverleaf)
 
 		protected.POST("/tailor/resume", tailorHandler.TailorResume)
 		protected.POST("/tailor/cover-letter", tailorHandler.GenerateCoverLetter)

@@ -90,11 +90,30 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
   late final TextEditingController _overleafProjectController;
   late final TextEditingController _resumeTemplateController;
   late final TextEditingController _coverLetterTemplateController;
+  late final TextEditingController _locationController;
+  late final TextEditingController _industryController;
+  late final TextEditingController _salaryInputController;
+  late final TextEditingController _customMatchingPromptController;
+  late final TextEditingController _excludedKeywordController;
+  late final TextEditingController _excludedCompanyController;
 
   late double _baseSalary;
   late String _equityExpectation;
   final Set<String> _selectedWorkModels = {};
+  final Set<String> _selectedSeniorities = {};
+  final Set<String> _selectedEmploymentTypes = {};
+  final List<String> _excludedKeywords = [];
+  final List<String> _excludedCompanies = [];
   AppVersionDetails? _appVersionDetails;
+
+  bool _aiMatchingEnabled = true;
+  String _matchingStrictness = "balanced";
+  int _minMatchScoreCutoff = 35;
+  bool _useFeedbackCalibration = true;
+  String _preferredSalaryPeriod = "yearly";
+  Map<String, double> _fxRates = const {"USD": 1.0, "INR": 85.0, "EUR": 0.92, "GBP": 0.79};
+  Map<String, dynamic>? _calibrationSummary;
+  bool _isResettingMatches = false;
 
   bool _anyRole = true;
   bool _anyIndustry = true;
@@ -103,6 +122,19 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
   bool _anySalary = true;
   bool _hasConfiguredSecret = false;
   bool _obscureSecret = true;
+
+  final List<String> _supportedCurrencies = [
+    "USD",
+    "INR",
+    "EUR",
+    "GBP",
+    "CAD",
+    "SGD",
+    "AUD",
+    "JPY",
+    "AED",
+    "CHF",
+  ];
 
   final List<String> _allIndustries = [
     "Fintech",
@@ -140,11 +172,12 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
   ];
 
   final List<String> _availableLocations = [
-    "India (On-site & Hybrid)",
-    "India (Remote)",
     "Global Remote",
-    "US / North America Remote",
+    "Remote in my Country",
+    "On-site / Hybrid in my Country",
+    "North America Remote",
     "Europe Remote",
+    "APAC Remote",
   ];
   late Set<String> _selectedLocations;
   String _currency = "USD";
@@ -170,6 +203,12 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
     _overleafProjectController = TextEditingController(text: "job_applications");
     _resumeTemplateController = TextEditingController(text: "templates/resume.tex");
     _coverLetterTemplateController = TextEditingController(text: "templates/cover_letter.tex");
+    _locationController = TextEditingController();
+    _industryController = TextEditingController();
+    _salaryInputController = TextEditingController();
+    _customMatchingPromptController = TextEditingController();
+    _excludedKeywordController = TextEditingController();
+    _excludedCompanyController = TextEditingController();
     _notificationCriteriaController = TextEditingController();
     _notificationCriteriaController.addListener(_onCriteriaPromptChanged);
     _baseSalary = 0.0;
@@ -187,14 +226,53 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
   }
 
   Future<void> _loadSavedPreferences() async {
-    final apiPref = await ApiService().fetchPreferences();
+    final results = await Future.wait([
+      ApiService().fetchPreferences(),
+      ApiService().fetchCurrencyRates(),
+      ApiService().fetchMatchedJobsStats(days: 30),
+    ]);
     if (!mounted) return;
+
+    final apiPref = results[0] as Map<String, dynamic>?;
+    final fxRates = results[1] as Map<String, double>;
+    final stats = results[2] as Map<String, dynamic>?;
+
+    setState(() {
+      if (fxRates.isNotEmpty) {
+        _fxRates = fxRates;
+      }
+      if (stats != null && stats["ai_calibration_summary"] is Map) {
+        _calibrationSummary = Map<String, dynamic>.from(stats["ai_calibration_summary"] as Map);
+      }
+    });
 
     if (apiPref != null) {
       setState(() {
         if (apiPref["currency"] != null && (apiPref["currency"] as String).isNotEmpty) {
-          _currency = apiPref["currency"] as String;
+          _currency = (apiPref["currency"] as String).toUpperCase();
         }
+        if (apiPref["preferred_salary_period"] != null && (apiPref["preferred_salary_period"] as String).isNotEmpty) {
+          _preferredSalaryPeriod = apiPref["preferred_salary_period"].toString().toLowerCase();
+        }
+        _aiMatchingEnabled = apiPref["ai_matching_enabled"] as bool? ?? false;
+        _customMatchingPromptController.text = apiPref["custom_matching_prompt"]?.toString() ?? "";
+        _matchingStrictness = apiPref["matching_strictness"]?.toString() ?? "balanced";
+        _minMatchScoreCutoff = (apiPref["min_match_score_cutoff"] as num?)?.toInt() ?? 35;
+        _useFeedbackCalibration = apiPref["use_feedback_calibration"] as bool? ?? true;
+
+        _selectedSeniorities
+          ..clear()
+          ..addAll((apiPref["target_seniorities"] as List? ?? []).map((e) => e.toString()));
+        _selectedEmploymentTypes
+          ..clear()
+          ..addAll((apiPref["target_employment_types"] as List? ?? []).map((e) => e.toString()));
+        _excludedKeywords
+          ..clear()
+          ..addAll((apiPref["excluded_keywords"] as List? ?? []).map((e) => e.toString()).where((s) => s.trim().isNotEmpty));
+        _excludedCompanies
+          ..clear()
+          ..addAll((apiPref["excluded_companies"] as List? ?? []).map((e) => e.toString()).where((s) => s.trim().isNotEmpty));
+
         final loadedRoles = (apiPref["target_roles"] as List? ?? [])
             .map((item) => item.toString())
             .where((role) => role != "Any Role" && role != "All Roles")
@@ -229,14 +307,12 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
         final num? val = apiPref["min_salary"] as num?;
         if (val != null && val > 0) {
           _anySalary = false;
-          if (_currency == "INR") {
-            _baseSalary = (val.toDouble() / 100000).clamp(0.0, 100.0);
-          } else {
-            _baseSalary = (val.toDouble() / 1000).clamp(0.0, 400.0);
-          }
+          _baseSalary = val.toDouble();
+          _salaryInputController.text = val.toInt().toString();
         } else {
           _anySalary = true;
           _baseSalary = 0.0;
+          _salaryInputController.clear();
         }
 
         final loadedWorkModels = (apiPref["work_models"] as List? ?? [])
@@ -310,6 +386,12 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
     _overleafProjectController.dispose();
     _resumeTemplateController.dispose();
     _coverLetterTemplateController.dispose();
+    _locationController.dispose();
+    _industryController.dispose();
+    _salaryInputController.dispose();
+    _customMatchingPromptController.dispose();
+    _excludedKeywordController.dispose();
+    _excludedCompanyController.dispose();
     _notificationCriteriaController.removeListener(_onCriteriaPromptChanged);
     _notificationCriteriaController.dispose();
     super.dispose();
@@ -317,39 +399,111 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: _buildAppBar(),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 24.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return DefaultTabController(
+      length: 4,
+      child: Scaffold(
+        appBar: _buildAppBar(),
+        body: Column(
           children: [
-            _buildHeader(),
-            const SizedBox(height: 16),
-            _buildProfileEditBanner(),
-            const SizedBox(height: 24),
-            _buildDesiredRoles(),
-            const SizedBox(height: 24),
-            _buildTargetIndustries(),
-            const SizedBox(height: 24),
-            _buildTargetLocations(),
-            const SizedBox(height: 24),
-            _buildWorkModels(),
-            const SizedBox(height: 24),
-            _buildCompensationTarget(),
-            const SizedBox(height: 24),
-            _buildMatchNotificationCard(),
-            const SizedBox(height: 24),
-            _buildOverleafCard(),
-            const SizedBox(height: 24),
-            _buildPageBudgetCard(),
-            const SizedBox(height: 24),
-            _buildAppVersionCard(),
-            const SizedBox(height: 32),
-            _buildSaveButton(),
-            const SizedBox(height: 24),
-            _buildVersionFooter(),
-            const SizedBox(height: 48),
+            Container(
+              color: AppColors.surface,
+              child: const TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                labelColor: AppColors.primary,
+                unselectedLabelColor: AppColors.onSurfaceVariant,
+                indicatorColor: AppColors.primary,
+                tabs: [
+                  Tab(icon: Icon(Icons.auto_awesome, size: 18), text: "AI & Prompt"),
+                  Tab(icon: Icon(Icons.work_outline, size: 18), text: "Roles & Locations"),
+                  Tab(icon: Icon(Icons.payments_outlined, size: 18), text: "Comp & Alerts"),
+                  Tab(icon: Icon(Icons.description_outlined, size: 18), text: "Overleaf & App"),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: AppColors.outlineVariant),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 20.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildHeader(),
+                        const SizedBox(height: 20),
+                        _buildAIMatchingOverviewCard(),
+                        const SizedBox(height: 20),
+                        _buildCustomMatchingPromptCard(),
+                        const SizedBox(height: 20),
+                        _buildStrictnessAndCalibrationCard(),
+                        const SizedBox(height: 20),
+                        _buildDealbreakersCard(),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 20.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildDesiredRoles(),
+                        const SizedBox(height: 20),
+                        _buildSeniorityAndEmploymentCard(),
+                        const SizedBox(height: 20),
+                        _buildTargetIndustries(),
+                        const SizedBox(height: 20),
+                        _buildTargetLocations(),
+                        const SizedBox(height: 20),
+                        _buildWorkModels(),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 20.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildCompensationTarget(),
+                        const SizedBox(height: 20),
+                        _buildMatchNotificationCard(),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 20.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildProfileEditBanner(),
+                        const SizedBox(height: 20),
+                        _buildOverleafCard(),
+                        const SizedBox(height: 20),
+                        _buildPageBudgetCard(),
+                        const SizedBox(height: 20),
+                        _buildAppVersionCard(),
+                        const SizedBox(height: 20),
+                        _buildVersionFooter(),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                border: Border(
+                  top: BorderSide(color: AppColors.outlineVariant.withValues(alpha: 0.4)),
+                ),
+              ),
+              child: _buildSaveButton(),
+            ),
           ],
         ),
       ),
@@ -421,7 +575,7 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: _availableLocations.map((loc) {
+              children: ({..._availableLocations, ..._selectedLocations}).map((loc) {
                 final isSelected = _selectedLocations.contains(loc);
                 return FilterChip(
                   label: Text(loc),
@@ -439,6 +593,36 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
                   },
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _locationController,
+              decoration: InputDecoration(
+                hintText: "Add custom city, country, or timezone (e.g. Berlin, Germany / Remote UTC+1)",
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.add_circle, color: AppColors.primary),
+                  onPressed: () {
+                    final custom = _locationController.text.trim();
+                    if (custom.isNotEmpty) {
+                      setState(() {
+                        _selectedLocations.add(custom);
+                        _locationController.clear();
+                      });
+                    }
+                  },
+                ),
+              ),
+              onSubmitted: (val) {
+                final custom = val.trim();
+                if (custom.isNotEmpty) {
+                  setState(() {
+                    _selectedLocations.add(custom);
+                    _locationController.clear();
+                  });
+                }
+              },
             ),
           ],
         ],
@@ -1079,7 +1263,7 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
           if (!_anyIndustry) ...[
             const SizedBox(height: 12),
             const Text(
-              "Select priority sectors (leave unchecked for all).",
+              "Select priority sectors or add custom industries below.",
               style: TextStyle(
                 fontSize: 14,
                 color: AppColors.onSurfaceVariant,
@@ -1089,7 +1273,7 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: _allIndustries.map((industry) {
+              children: ({..._allIndustries, ..._selectedIndustries}).map((industry) {
                 final isSelected = _selectedIndustries.contains(industry);
                 return GestureDetector(
                   onTap: () {
@@ -1097,9 +1281,7 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
                       if (isSelected) {
                         _selectedIndustries.remove(industry);
                       } else {
-                        if (_selectedIndustries.length < 5) {
-                          _selectedIndustries.add(industry);
-                        }
+                        _selectedIndustries.add(industry);
                       }
                     });
                   },
@@ -1124,6 +1306,36 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
                   ),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _industryController,
+              decoration: InputDecoration(
+                hintText: "Add custom industry (e.g. Robotics, Developer Tools, Climate Tech)",
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.add_circle, color: AppColors.primary),
+                  onPressed: () {
+                    final custom = _industryController.text.trim();
+                    if (custom.isNotEmpty) {
+                      setState(() {
+                        _selectedIndustries.add(custom);
+                        _industryController.clear();
+                      });
+                    }
+                  },
+                ),
+              ),
+              onSubmitted: (val) {
+                final custom = val.trim();
+                if (custom.isNotEmpty) {
+                  setState(() {
+                    _selectedIndustries.add(custom);
+                    _industryController.clear();
+                  });
+                }
+              },
             ),
           ],
         ],
@@ -1273,15 +1485,29 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
     );
   }
 
+  double _computeUSDAnnualEquivalent() {
+    final parsed = double.tryParse(_salaryInputController.text.trim()) ?? _baseSalary;
+    if (parsed <= 0) return 0;
+    double annualLocal = parsed;
+    if (_preferredSalaryPeriod == "monthly" || _preferredSalaryPeriod == "stipend") {
+      annualLocal = parsed * 12;
+    } else if (_preferredSalaryPeriod == "hourly") {
+      annualLocal = parsed * 2080;
+    }
+    final rate = _fxRates[_currency.toUpperCase()] ?? 1.0;
+    if (rate <= 0) return annualLocal;
+    return annualLocal / rate;
+  }
+
   Widget _buildCompensationTarget() {
-    final isINR = _currency == "INR";
-    final minVal = 0.0;
-    final maxVal = isINR ? 100.0 : 400.0;
-    final currentVal = _baseSalary.clamp(minVal, maxVal);
+    final usdEq = _computeUSDAnnualEquivalent();
+    final currentCurrencies = _supportedCurrencies.contains(_currency)
+        ? _supportedCurrencies
+        : [_currency, ..._supportedCurrencies];
 
     return _buildSectionCard(
       icon: Icons.attach_money,
-      title: "Compensation Targets",
+      title: "Compensation & Live Currency Floor",
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1304,6 +1530,7 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
                     _anySalary = val;
                     if (val) {
                       _baseSalary = 0.0;
+                      _salaryInputController.clear();
                     }
                   });
                 },
@@ -1311,99 +1538,70 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
             ],
           ),
           if (!_anySalary) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  "CURRENCY",
-                  style: TextStyle(
-                    fontFamily: "Geist",
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 0.5,
-                    color: AppColors.onSurfaceVariant,
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _currency,
+                    decoration: const InputDecoration(
+                      labelText: "Currency",
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: currentCurrencies
+                        .map((code) => DropdownMenuItem(value: code, child: Text(code)))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) setState(() => _currency = val);
+                    },
                   ),
                 ),
-                SegmentedButton<String>(
-                  style: SegmentedButton.styleFrom(
-                    side: const BorderSide(color: AppColors.outlineVariant),
-                  ),
-                  segments: const [
-                    ButtonSegment(value: "USD", label: Text("USD (\$)")),
-                    ButtonSegment(value: "INR", label: Text("INR (₹)")),
-                  ],
-                  selected: {_currency},
-                  onSelectionChanged: (newSelection) {
-                    setState(() {
-                      _currency = newSelection.first;
-                      if (_currency == "INR" && _baseSalary > 100) {
-                        _baseSalary = 0.0;
-                      } else if (_currency == "USD" && _baseSalary > 400) {
-                        _baseSalary = 0.0;
-                      }
-                    });
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  isINR ? "BASE SALARY (INR)" : "BASE SALARY (USD)",
-                  style: const TextStyle(
-                    fontFamily: "Geist",
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 0.5,
-                    color: AppColors.onSurfaceVariant,
-                  ),
-                ),
-                Text(
-                  currentVal == 0.0
-                      ? "Any / No Minimum"
-                      : (isINR ? "₹${currentVal.toInt()} LPA+" : "\$${currentVal.toInt()}k+"),
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.primary,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _preferredSalaryPeriod,
+                    decoration: const InputDecoration(
+                      labelText: "Pay Period",
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: "yearly", child: Text("Yearly / CTC")),
+                      DropdownMenuItem(value: "monthly", child: Text("Monthly")),
+                      DropdownMenuItem(value: "hourly", child: Text("Hourly")),
+                      DropdownMenuItem(value: "stipend", child: Text("Stipend (Monthly)")),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _preferredSalaryPeriod = val);
+                    },
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            SliderTheme(
-              data: SliderThemeData(
-                activeTrackColor: AppColors.successGreen,
-                inactiveTrackColor: AppColors.sliderInactive,
-                thumbColor: AppColors.successGreen,
-                overlayColor: AppColors.successGreen.withValues(alpha: 0.2),
-                trackHeight: 4,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _salaryInputController,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: "Minimum Amount ($_currency per $_preferredSalaryPeriod)",
+                hintText: _currency == "INR" ? "e.g. 1500000 (for 15 LPA)" : "e.g. 80000",
+                border: const OutlineInputBorder(),
+                isDense: true,
               ),
-              child: Slider(
-                value: currentVal,
-                min: minVal,
-                max: maxVal,
-                divisions: isINR ? 100 : 80,
-                onChanged: (value) {
-                  setState(() {
-                    _baseSalary = value;
-                  });
-                },
+              onChanged: (val) {
+                setState(() {
+                  _baseSalary = double.tryParse(val.trim()) ?? 0.0;
+                });
+              },
+            ),
+            if (usdEq > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                "AI FX Reference: ≈ \$${usdEq.round()} USD/year (1 USD = ${(_fxRates[_currency] ?? 1.0).toStringAsFixed(2)} $_currency)",
+                style: const TextStyle(fontSize: 12, color: AppColors.primary, fontWeight: FontWeight.w600),
               ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(isINR ? "₹0 LPA" : "\$0k", style: const TextStyle(fontSize: 11, color: AppColors.outline)),
-                Text(isINR ? "₹100 LPA+" : "\$400k+", style: const TextStyle(fontSize: 11, color: AppColors.outline)),
-              ],
-            ),
+            ],
           ],
           const SizedBox(height: 24),
           const Text(
@@ -1425,6 +1623,340 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
               const SizedBox(width: 8),
               _buildEquityOption("Founder Level"),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAIMatchingOverviewCard() {
+    return _buildSectionCard(
+      icon: Icons.smart_toy_outlined,
+      title: "AI Matching Engine",
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text("Enable Automatic AI Job Matching", style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            subtitle: const Text(
+              "Automatically evaluates new incoming jobs against your profile, custom matching prompt, and currency-converted targets.",
+              style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant),
+            ),
+            value: _aiMatchingEnabled,
+            onChanged: (val) => setState(() => _aiMatchingEnabled = val),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.schedule, size: 16, color: AppColors.primary),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    "Updated prompts & rules automatically apply from your next incoming jobs onwards without wiping existing matches.",
+                    style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _isResettingMatches
+                      ? null
+                      : () async {
+                          setState(() => _isResettingMatches = true);
+                          final ok = await ApiService().resetUserMatches();
+                          if (!mounted) return;
+                          setState(() => _isResettingMatches = false);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(ok
+                                  ? "Queued full background re-evaluation with updated settings."
+                                  : "Could not trigger re-evaluation."),
+                            ),
+                          );
+                        },
+                  child: Text(_isResettingMatches ? "Queuing..." : "Re-score Past"),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCustomMatchingPromptCard() {
+    final presets = [
+      "Prioritize distributed systems & backend roles in Go/Rust; score CMS/WordPress agencies low.",
+      "Boost product startups; prefer roles with ownership and modern cloud-native stacks.",
+      "Treat 0-1 YoE / fresher roles favorably based on project depth without penalizing tenure.",
+      "Require explicit visa sponsorship or unrestricted global remote.",
+    ];
+    return _buildSectionCard(
+      icon: Icons.psychology_outlined,
+      title: "Custom AI Matching Prompt",
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            "Direct instructions sent to the AI scorer when ranking & reasoning about incoming jobs (separate from notification alerts).",
+            style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _customMatchingPromptController,
+            minLines: 4,
+            maxLines: 8,
+            decoration: InputDecoration(
+              hintText: "e.g. Prioritize Go/Distributed Systems & AI Infra roles. Penalize agency/consultancy roles or pure frontend UI work...",
+              filled: true,
+              fillColor: AppColors.surfaceContainerLow,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              suffixIcon: _customMatchingPromptController.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear, size: 16),
+                      onPressed: () => setState(() => _customMatchingPromptController.clear()),
+                    )
+                  : null,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          const Text("QUICK INSERT EXAMPLES", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.onSurfaceVariant)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: presets.map((preset) {
+              return ActionChip(
+                label: Text(preset.length > 46 ? "${preset.substring(0, 46)}..." : preset, style: const TextStyle(fontSize: 11)),
+                onPressed: () {
+                  final existing = _customMatchingPromptController.text.trim();
+                  setState(() {
+                    _customMatchingPromptController.text = existing.isEmpty ? preset : "$existing\n$preset";
+                  });
+                },
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStrictnessAndCalibrationCard() {
+    final posRoles = (_calibrationSummary?["positive_roles"] as List? ?? []).map((e) => e.toString()).toList();
+    final dismissed = (_calibrationSummary?["dismissed_patterns"] as List? ?? []).map((e) => e.toString()).toList();
+
+    return _buildSectionCard(
+      icon: Icons.tune,
+      title: "Strictness & AI Feedback Calibration",
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text("MATCHING STRICTNESS", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.onSurfaceVariant)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              _strictnessChip("broad", "Broad (25%+)", 25),
+              _strictnessChip("balanced", "Balanced (35%+)", 35),
+              _strictnessChip("strict", "Strict (50%+)", 50),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text("Minimum Is-Matched Cutoff", style: TextStyle(fontSize: 13)),
+              Text("$_minMatchScoreCutoff%", style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary)),
+            ],
+          ),
+          Slider(
+            value: _minMatchScoreCutoff.toDouble().clamp(15, 85),
+            min: 15,
+            max: 85,
+            divisions: 14,
+            onChanged: (val) => setState(() => _minMatchScoreCutoff = val.round()),
+          ),
+          const Divider(),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text("Learn from Apply / Tailor / Dismiss Stats", style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            subtitle: const Text(
+              "Feeds aggregated patterns from jobs you applied to, tailored for, or dismissed into future AI scoring batches.",
+              style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant),
+            ),
+            value: _useFeedbackCalibration,
+            onChanged: (val) => setState(() => _useFeedbackCalibration = val),
+          ),
+          if (_useFeedbackCalibration && (posRoles.isNotEmpty || dismissed.isNotEmpty)) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                "Current Signals — Boosted: ${posRoles.isEmpty ? "None yet" : posRoles.join(", ")} | Dismissed: ${dismissed.isEmpty ? "None yet" : dismissed.join(", ")}",
+                style: const TextStyle(fontSize: 11, color: AppColors.onSurfaceVariant),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _strictnessChip(String key, String label, int defaultCutoff) {
+    final selected = _matchingStrictness == key;
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 12)),
+      selected: selected,
+      onSelected: (val) {
+        if (val) {
+          setState(() {
+            _matchingStrictness = key;
+            _minMatchScoreCutoff = defaultCutoff;
+          });
+        }
+      },
+    );
+  }
+
+  Widget _buildDealbreakersCard() {
+    return _buildSectionCard(
+      icon: Icons.block_outlined,
+      title: "Dealbreakers (Hard Exclusions)",
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildTagInputGroup(
+            label: "Excluded Keywords / Technologies",
+            hint: "e.g. wordpress, php, cold calling",
+            controller: _excludedKeywordController,
+            items: _excludedKeywords,
+          ),
+          const SizedBox(height: 14),
+          _buildTagInputGroup(
+            label: "Excluded Companies",
+            hint: "e.g. Revature, StaffingCo",
+            controller: _excludedCompanyController,
+            items: _excludedCompanies,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTagInputGroup({
+    required String label,
+    required String hint,
+    required TextEditingController controller,
+    required List<String> items,
+  }) {
+    void addToken(String raw) {
+      final token = raw.trim();
+      if (token.isNotEmpty && !items.any((e) => e.toLowerCase() == token.toLowerCase())) {
+        setState(() {
+          items.add(token);
+          controller.clear();
+        });
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.onSurfaceVariant)),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          decoration: InputDecoration(
+            hintText: hint,
+            border: const OutlineInputBorder(),
+            isDense: true,
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.add_circle, color: AppColors.primary),
+              onPressed: () => addToken(controller.text),
+            ),
+          ),
+          onSubmitted: addToken,
+        ),
+        if (items.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: items.map((entry) {
+              return Chip(
+                label: Text(entry, style: const TextStyle(fontSize: 12)),
+                onDeleted: () => setState(() => items.remove(entry)),
+              );
+            }).toList(),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSeniorityAndEmploymentCard() {
+    final seniorities = [
+      {"key": "intern", "label": "Intern"},
+      {"key": "entry", "label": "Entry / Junior"},
+      {"key": "mid", "label": "Mid-Level"},
+      {"key": "senior", "label": "Senior"},
+      {"key": "staff", "label": "Staff / Principal"},
+    ];
+    final empTypes = [
+      {"key": "full_time", "label": "Full-Time"},
+      {"key": "intern", "label": "Intern"},
+      {"key": "intern_ppo", "label": "Intern + PPO"},
+      {"key": "contract", "label": "Contractual"},
+      {"key": "part_time", "label": "Part-Time"},
+      {"key": "freelance", "label": "Freelance"},
+    ];
+    return _buildSectionCard(
+      icon: Icons.badge_outlined,
+      title: "Seniority & Employment Types",
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text("TARGET SENIORITIES (LEAVE EMPTY FOR ANY)", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.onSurfaceVariant)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: seniorities.map((s) {
+              final k = s["key"]!;
+              final sel = _selectedSeniorities.contains(k);
+              return FilterChip(
+                label: Text(s["label"]!, style: const TextStyle(fontSize: 12)),
+                selected: sel,
+                onSelected: (v) => setState(() => v ? _selectedSeniorities.add(k) : _selectedSeniorities.remove(k)),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+          const Text("EMPLOYMENT TYPES (LEAVE EMPTY FOR ANY)", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.onSurfaceVariant)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: empTypes.map((e) {
+              final k = e["key"]!;
+              final sel = _selectedEmploymentTypes.contains(k);
+              return FilterChip(
+                label: Text(e["label"]!, style: const TextStyle(fontSize: 12)),
+                selected: sel,
+                onSelected: (v) => setState(() => v ? _selectedEmploymentTypes.add(k) : _selectedEmploymentTypes.remove(k)),
+              );
+            }).toList(),
           ),
         ],
       ),
@@ -1764,13 +2296,10 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
           final String fetchedName = profile?["full_name"]?.toString() ?? "";
           final String fullName = fetchedName.trim().isNotEmpty && fetchedName != "User"
               ? fetchedName
-              : "Dhruv";
+              : "Candidate";
 
-          final int rawSalary = (_anySalary || _baseSalary <= 0)
-              ? 0
-              : (_currency == "INR"
-                  ? _baseSalary.toInt() * 100000
-                  : _baseSalary.toInt() * 1000);
+          final int parsedSalary = int.tryParse(_salaryInputController.text.trim()) ?? _baseSalary.toInt();
+          final int rawSalary = (_anySalary || parsedSalary <= 0) ? 0 : parsedSalary;
 
           final targetRolesPayload = (_anyRole || _currentTargets.isEmpty) ? <String>["All Roles"] : _currentTargets.toList();
           final targetIndustriesPayload = (_anyIndustry || _selectedIndustries.isEmpty) ? <String>[] : _selectedIndustries.toList();
@@ -1789,6 +2318,17 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
             "work_models": workModelsPayload,
             "min_salary": rawSalary,
             "currency": _currency,
+            "preferred_salary_period": _preferredSalaryPeriod,
+            "ai_matching_enabled": _aiMatchingEnabled,
+            "sync_ai_matching_flag": true,
+            "custom_matching_prompt": _customMatchingPromptController.text.trim(),
+            "matching_strictness": _matchingStrictness,
+            "min_match_score_cutoff": _minMatchScoreCutoff,
+            "target_seniorities": _selectedSeniorities.toList(),
+            "target_employment_types": _selectedEmploymentTypes.toList(),
+            "excluded_keywords": _excludedKeywords.toList(),
+            "excluded_companies": _excludedCompanies.toList(),
+            "use_feedback_calibration": _useFeedbackCalibration,
             "target_resume_pages": _targetResumePages,
             "target_cover_letter_pages": _targetCoverLetterPages,
             "match_threshold_notification_enabled": _matchThresholdNotificationEnabled,

@@ -61,12 +61,21 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
       _isLoading = true;
     });
 
-    final emails = await _apiService.fetchWhitelistedEmails();
-    final keywords = await _apiService.fetchPendingKeywords();
-    final masterKw = await _apiService.fetchMasterKeywordsForAdmin();
-    final users = await _apiService.fetchUsersForAdmin();
-    final telemetry = await _apiService.fetchScraperTelemetryData();
-    final pipelineStatus = await _apiService.fetchAIPipelineStatus();
+    final results = await Future.wait([
+      _apiService.fetchWhitelistedEmails(),
+      _apiService.fetchPendingKeywords(),
+      _apiService.fetchMasterKeywordsForAdmin(),
+      _apiService.fetchUsersForAdmin(),
+      _apiService.fetchScraperTelemetryData(),
+      _apiService.fetchAIPipelineStatus(),
+    ]);
+
+    final emails = results[0] as List<Map<String, dynamic>>;
+    final keywords = results[1] as List<Map<String, dynamic>>;
+    final masterKw = results[2] as List<Map<String, dynamic>>;
+    final users = results[3] as List<Map<String, dynamic>>;
+    final telemetry = results[4] as ScraperTelemetryData?;
+    final pipelineStatus = results[5] as Map<String, dynamic>?;
 
     if (!mounted) return;
 

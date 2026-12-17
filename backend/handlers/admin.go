@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,26 +18,66 @@ import (
 )
 
 /*
-AdminHandler provides handlers for Master Admin control and caches scraper telemetry briefly.
+AdminHandler provides handlers for Master Admin control and caches scraper telemetry.
 */
 type AdminHandler struct {
-	DB            *pgxpool.Pool
-	MatchService  services.BatchMatchEvaluator
-	statsMu       sync.RWMutex
-	statsCache    gin.H
-	statsCachedAt time.Time
+	DB              *pgxpool.Pool
+	MatchService    services.BatchMatchEvaluator
+	statsMu         sync.RWMutex
+	statsCache      gin.H
+	statsCachedAt   time.Time
+	statsRefreshing bool
 }
 
-const scraperStatsCacheTTL = 60 * time.Second
+/*
+SourceVolumeAggregate represents per-source job counts across active or archived intervals.
+*/
+type SourceVolumeAggregate struct {
+	Source      string
+	TotalJobs   int
+	JobsLast24h int
+	JobsLast7d  int
+	RemoteJobs  int
+	OnsiteJobs  int
+}
+
+type sourceQualityAggregate struct {
+	Source         string
+	EvaluatedCount int
+	EliteMatches   int
+	GoodMatches    int
+	LowMatches     int
+	ScoreSum       int64
+}
+
+type archivedGlobalStats struct {
+	TotalJobs     int
+	RemoteJobs    int
+	EvaluatedJobs int
+	Tier90To100   int
+	Tier80To89    int
+	Tier60To79    int
+	TierBelow60   int
+	ScoreSum      int64
+}
+
+const (
+	scraperStatsCacheTTL       = 60 * time.Second
+	scraperStatsRefreshCadence = 5 * time.Minute
+	scraperStatsCacheKey       = "scraper_stats"
+)
 
 /*
-InvalidateScraperStatsCache clears the cached scraper telemetry payload so the next request recomputes fresh stats.
+InvalidateScraperStatsCache clears the in-memory and persistent telemetry snapshot cache.
 */
 func (h *AdminHandler) InvalidateScraperStatsCache() {
 	h.statsMu.Lock()
 	h.statsCache = nil
 	h.statsCachedAt = time.Time{}
 	h.statsMu.Unlock()
+	if h.DB != nil {
+		_, _ = h.DB.Exec(context.Background(), `DELETE FROM admin_stats_cache WHERE cache_key = $1`, scraperStatsCacheKey)
+	}
 }
 
 /*
@@ -584,50 +626,275 @@ func (h *AdminHandler) ResetUserMatches(c *gin.Context) {
 }
 
 /*
-GetScraperStats retrieves comprehensive scraper telemetry including source volume breakdown,
-match quality by source, 14-day ingestion timeline, score tier distribution, and run health metrics.
+MergeLifetimeSourceVolumes combines active and archived per-source volume metrics and sorts by total volume descending.
 */
-func (h *AdminHandler) GetScraperStats(c *gin.Context) {
-	if !h.EnsureMasterAdmin(c) {
-		return
+func MergeLifetimeSourceVolumes(
+	active map[string]SourceVolumeAggregate,
+	archived map[string]SourceVolumeAggregate,
+) ([]gin.H, string, int, int) {
+	combined := make(map[string]SourceVolumeAggregate, len(active)+len(archived))
+	for sourceName, item := range archived {
+		item.Source = sourceName
+		combined[sourceName] = item
+	}
+	for sourceName, item := range active {
+		existing := combined[sourceName]
+		existing.Source = sourceName
+		existing.TotalJobs += item.TotalJobs
+		existing.JobsLast24h += item.JobsLast24h
+		existing.JobsLast7d += item.JobsLast7d
+		existing.RemoteJobs += item.RemoteJobs
+		existing.OnsiteJobs += item.OnsiteJobs
+		combined[sourceName] = existing
 	}
 
-	if c.DefaultQuery("force", "false") != "true" {
-		h.statsMu.RLock()
-		cached := h.statsCache
-		cachedAt := h.statsCachedAt
-		h.statsMu.RUnlock()
-		if cached != nil && time.Since(cachedAt) < scraperStatsCacheTTL {
-			c.JSON(http.StatusOK, cached)
-			return
+	sortedList := make([]SourceVolumeAggregate, 0, len(combined))
+	totalJobs := 0
+	remoteJobs := 0
+	for _, entry := range combined {
+		sortedList = append(sortedList, entry)
+		totalJobs += entry.TotalJobs
+		remoteJobs += entry.RemoteJobs
+	}
+
+	sort.Slice(sortedList, func(i, j int) bool {
+		if sortedList[i].TotalJobs != sortedList[j].TotalJobs {
+			return sortedList[i].TotalJobs > sortedList[j].TotalJobs
+		}
+		return sortedList[i].Source < sortedList[j].Source
+	})
+
+	result := make([]gin.H, 0, len(sortedList))
+	topSource := ""
+	for _, entry := range sortedList {
+		if topSource == "" {
+			topSource = entry.Source
+		}
+		var sharePct float64
+		if totalJobs > 0 {
+			sharePct = math.Round((float64(entry.TotalJobs)/float64(totalJobs))*1000) / 10
+		}
+		result = append(result, gin.H{
+			"source":        entry.Source,
+			"total_jobs":    entry.TotalJobs,
+			"jobs_last_24h": entry.JobsLast24h,
+			"jobs_last_7d":  entry.JobsLast7d,
+			"remote_jobs":   entry.RemoteJobs,
+			"onsite_jobs":   entry.OnsiteJobs,
+			"share_pct":     sharePct,
+		})
+	}
+
+	return result, topSource, totalJobs, remoteJobs
+}
+
+/*
+MergeLifetimeTopCompanies combines active and archived company job counts and returns the top-N entries.
+*/
+func MergeLifetimeTopCompanies(
+	active map[string]int,
+	archived map[string]int,
+	limit int,
+) []gin.H {
+	combined := make(map[string]int, len(active)+len(archived))
+	for name, cnt := range archived {
+		if name != "" {
+			combined[name] += cnt
+		}
+	}
+	for name, cnt := range active {
+		if name != "" {
+			combined[name] += cnt
 		}
 	}
 
-	ctx := context.Background()
+	type companyTotal struct {
+		Name  string
+		Count int
+	}
+	list := make([]companyTotal, 0, len(combined))
+	for name, cnt := range combined {
+		list = append(list, companyTotal{Name: name, Count: cnt})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Count != list[j].Count {
+			return list[i].Count > list[j].Count
+		}
+		return list[i].Name < list[j].Name
+	})
 
-	var totalJobs, jobsLast24h, jobsLast7d, uniqueCompanies, remoteJobsCount int
-	var sourcesVolume []gin.H
-	var topVolumeSource string
-	var sourcesQuality []gin.H
-	var topQualitySource string
-	var ingestionTimeline []gin.H
-	var tier90To100, tier80To89, tier60To79, tierBelow60 int
-	var overallAvgScore float64
-	var topCompanies []gin.H
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+
+	result := make([]gin.H, 0, len(list))
+	for _, entry := range list {
+		result = append(result, gin.H{
+			"company_name": entry.Name,
+			"job_count":    entry.Count,
+		})
+	}
+	return result
+}
+
+func (h *AdminHandler) triggerBackgroundStatsRefresh() {
+	if h.DB == nil {
+		return
+	}
+	h.statsMu.Lock()
+	if h.statsRefreshing {
+		h.statsMu.Unlock()
+		return
+	}
+	h.statsRefreshing = true
+	h.statsMu.Unlock()
+
+	go func() {
+		defer func() {
+			h.statsMu.Lock()
+			h.statsRefreshing = false
+			h.statsMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_, _ = h.computeAndStoreScraperStats(ctx)
+	}()
+}
+
+/*
+StartScraperStatsRefresher warms scraper telemetry on startup and refreshes the snapshot periodically in the background.
+*/
+func (h *AdminHandler) StartScraperStatsRefresher(ctx context.Context) {
+	if h.DB == nil {
+		return
+	}
+	go func() {
+		warmCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		_, _ = h.computeAndStoreScraperStats(warmCtx)
+		cancel()
+
+		ticker := time.NewTicker(scraperStatsRefreshCadence)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refreshCtx, refreshCancel := context.WithTimeout(ctx, 2*time.Minute)
+				_, _ = h.computeAndStoreScraperStats(refreshCtx)
+				refreshCancel()
+			}
+		}
+	}()
+}
+
+func (h *AdminHandler) loadPersistedStatsCache(ctx context.Context) (gin.H, time.Time, bool) {
+	if h.DB == nil {
+		return nil, time.Time{}, false
+	}
+	var rawPayload []byte
+	var updatedAt time.Time
+	err := h.DB.QueryRow(
+		ctx,
+		`SELECT payload, updated_at FROM admin_stats_cache WHERE cache_key = $1`,
+		scraperStatsCacheKey,
+	).Scan(&rawPayload, &updatedAt)
+	if err != nil || len(rawPayload) == 0 {
+		return nil, time.Time{}, false
+	}
+	var decoded gin.H
+	if unmarshalErr := json.Unmarshal(rawPayload, &decoded); unmarshalErr != nil {
+		return nil, time.Time{}, false
+	}
+	return decoded, updatedAt, true
+}
+
+func (h *AdminHandler) computeAndStoreScraperStats(ctx context.Context) (gin.H, error) {
+	var uniqueCompanies int
+	var jobsLast24h, jobsLast7d int
+	activeSources := make(map[string]SourceVolumeAggregate)
+	archivedSources := make(map[string]SourceVolumeAggregate)
+	activeQuality := make(map[string]sourceQualityAggregate)
+	archivedQuality := make(map[string]sourceQualityAggregate)
+	archivedGlobal := archivedGlobalStats{}
+	dailyCounts := make(map[string]int)
+	var activeTier90, activeTier80, activeTier60, activeTierBelow60 int
+	var activeScoreSum int64
+	activeCompanyCounts := make(map[string]int)
+	archivedCompanyCounts := make(map[string]int)
 	var runs []gin.H
 
 	var waitGroup sync.WaitGroup
-	waitGroup.Add(8)
+	waitGroup.Add(9)
+
+	go func() {
+		defer waitGroup.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(source, ''), 'unknown'),
+			       COUNT(*)::int AS total_jobs,
+			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '24 hours')::int AS jobs_24h,
+			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '7 days')::int AS jobs_7d,
+			       COUNT(*) FILTER (WHERE is_remote = true)::int AS remote_jobs,
+			       COUNT(*) FILTER (WHERE is_remote = false)::int AS onsite_jobs
+			FROM jobs
+			GROUP BY 1;
+		`)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item SourceVolumeAggregate
+			if scanErr := rows.Scan(&item.Source, &item.TotalJobs, &item.JobsLast24h, &item.JobsLast7d, &item.RemoteJobs, &item.OnsiteJobs); scanErr == nil {
+				activeSources[item.Source] = item
+				jobsLast24h += item.JobsLast24h
+				jobsLast7d += item.JobsLast7d
+			}
+		}
+	}()
+
+	go func() {
+		defer waitGroup.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT source, total_jobs::int, remote_jobs::int, onsite_jobs::int,
+			       evaluated_jobs::int, elite_matches::int, good_matches::int, low_matches::int, score_sum
+			FROM scraper_archived_source_stats;
+		`)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var vol SourceVolumeAggregate
+			var qual sourceQualityAggregate
+			if scanErr := rows.Scan(&vol.Source, &vol.TotalJobs, &vol.RemoteJobs, &vol.OnsiteJobs, &qual.EvaluatedCount, &qual.EliteMatches, &qual.GoodMatches, &qual.LowMatches, &qual.ScoreSum); scanErr == nil {
+				qual.Source = vol.Source
+				archivedSources[vol.Source] = vol
+				if qual.EvaluatedCount > 0 {
+					archivedQuality[qual.Source] = qual
+				}
+			}
+		}
+	}()
 
 	go func() {
 		defer waitGroup.Done()
 		_ = h.DB.QueryRow(ctx, `
-			SELECT COUNT(*),
-			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '24 hours'),
-			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '7 days'),
-			       COUNT(*) FILTER (WHERE is_remote = true)
-			FROM jobs;
-		`).Scan(&totalJobs, &jobsLast24h, &jobsLast7d, &remoteJobsCount)
+			SELECT total_jobs::int, remote_jobs::int, evaluated_jobs::int,
+			       tier_90_100::int, tier_80_89::int, tier_60_79::int, tier_below_60::int, score_sum
+			FROM scraper_archived_global_stats
+			WHERE id = 1;
+		`).Scan(
+			&archivedGlobal.TotalJobs,
+			&archivedGlobal.RemoteJobs,
+			&archivedGlobal.EvaluatedJobs,
+			&archivedGlobal.Tier90To100,
+			&archivedGlobal.Tier80To89,
+			&archivedGlobal.Tier60To79,
+			&archivedGlobal.TierBelow60,
+			&archivedGlobal.ScoreSum,
+		)
 	}()
 
 	go func() {
@@ -637,102 +904,50 @@ func (h *AdminHandler) GetScraperStats(c *gin.Context) {
 
 	go func() {
 		defer waitGroup.Done()
-		sourcesVolumeRows, sourcesVolumeErr := h.DB.Query(ctx, `
-			SELECT source,
-			       COUNT(*) AS total_jobs,
-			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '24 hours') AS jobs_24h,
-			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '7 days') AS jobs_7d,
-			       COUNT(*) FILTER (WHERE is_remote = true) AS remote_jobs,
-			       COUNT(*) FILTER (WHERE is_remote = false) AS onsite_jobs
-			FROM jobs
-			GROUP BY source
-			ORDER BY total_jobs DESC;
-		`)
-		if sourcesVolumeErr == nil {
-			defer sourcesVolumeRows.Close()
-			for sourcesVolumeRows.Next() {
-				var sourceName string
-				var sourceTotal, source24h, source7d, remoteCount, onsiteCount int
-				if scanErr := sourcesVolumeRows.Scan(&sourceName, &sourceTotal, &source24h, &source7d, &remoteCount, &onsiteCount); scanErr == nil {
-					if topVolumeSource == "" {
-						topVolumeSource = sourceName
-					}
-					sourcesVolume = append(sourcesVolume, gin.H{
-						"source":        sourceName,
-						"total_jobs":    sourceTotal,
-						"jobs_last_24h": source24h,
-						"jobs_last_7d":  source7d,
-						"remote_jobs":   remoteCount,
-						"onsite_jobs":   onsiteCount,
-					})
-				}
-			}
-		}
-	}()
-
-	go func() {
-		defer waitGroup.Done()
-		sourcesQualityRows, sourcesQualityErr := h.DB.Query(ctx, `
-			SELECT j.source,
-			       COUNT(m.job_id) AS evaluated_count,
-			       COALESCE(ROUND(AVG(m.match_score), 1), 0) AS avg_score,
-			       COUNT(*) FILTER (WHERE m.match_score >= 80) AS elite_matches,
-			       COUNT(*) FILTER (WHERE m.match_score >= 60 AND m.match_score < 80) AS good_matches,
-			       COUNT(*) FILTER (WHERE m.match_score < 60) AS low_matches
+		rows, err := h.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(j.source, ''), 'unknown'),
+			       COUNT(m.job_id)::int AS evaluated_count,
+			       COUNT(*) FILTER (WHERE m.match_score >= 80)::int AS elite_matches,
+			       COUNT(*) FILTER (WHERE m.match_score >= 60 AND m.match_score < 80)::int AS good_matches,
+			       COUNT(*) FILTER (WHERE m.match_score < 60)::int AS low_matches,
+			       COALESCE(SUM(m.match_score), 0)::bigint AS score_sum
 			FROM jobs j
 			JOIN user_job_matches m ON j.id = m.job_id
-			GROUP BY j.source
-			ORDER BY avg_score DESC, elite_matches DESC;
+			GROUP BY 1;
 		`)
-		if sourcesQualityErr == nil {
-			defer sourcesQualityRows.Close()
-			for sourcesQualityRows.Next() {
-				var sourceName string
-				var evaluatedCount, eliteMatches, goodMatches, lowMatches int
-				var avgScore float64
-				if scanErr := sourcesQualityRows.Scan(&sourceName, &evaluatedCount, &avgScore, &eliteMatches, &goodMatches, &lowMatches); scanErr == nil {
-					if topQualitySource == "" && evaluatedCount >= 3 {
-						topQualitySource = sourceName
-					}
-					var highMatchYieldPct float64
-					if evaluatedCount > 0 {
-						highMatchYieldPct = math.Round((float64(eliteMatches)/float64(evaluatedCount))*1000) / 10
-					}
-					sourcesQuality = append(sourcesQuality, gin.H{
-						"source":               sourceName,
-						"evaluated_count":      evaluatedCount,
-						"avg_score":            avgScore,
-						"elite_matches":        eliteMatches,
-						"good_matches":         goodMatches,
-						"low_matches":          lowMatches,
-						"high_match_yield_pct": highMatchYieldPct,
-					})
-				}
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item sourceQualityAggregate
+			if scanErr := rows.Scan(&item.Source, &item.EvaluatedCount, &item.EliteMatches, &item.GoodMatches, &item.LowMatches, &item.ScoreSum); scanErr == nil {
+				activeQuality[item.Source] = item
 			}
 		}
 	}()
 
 	go func() {
 		defer waitGroup.Done()
-		timelineRows, timelineErr := h.DB.Query(ctx, `
-			SELECT TO_CHAR(scraped_at, 'YYYY-MM-DD') AS scrape_date,
-			       COUNT(*) AS jobs_count
+		rows, err := h.DB.Query(ctx, `
+			SELECT TO_CHAR(scraped_at, 'YYYY-MM-DD') AS scrape_date, COUNT(*)::int
 			FROM jobs
 			WHERE scraped_at >= NOW() - INTERVAL '14 days'
-			GROUP BY TO_CHAR(scraped_at, 'YYYY-MM-DD')
-			ORDER BY scrape_date ASC;
+			GROUP BY 1
+			UNION ALL
+			SELECT TO_CHAR(scrape_date, 'YYYY-MM-DD') AS scrape_date, jobs_count::int
+			FROM scraper_archived_daily_stats
+			WHERE scrape_date >= (CURRENT_DATE - INTERVAL '14 days');
 		`)
-		if timelineErr == nil {
-			defer timelineRows.Close()
-			for timelineRows.Next() {
-				var scrapeDate string
-				var jobsCount int
-				if scanErr := timelineRows.Scan(&scrapeDate, &jobsCount); scanErr == nil {
-					ingestionTimeline = append(ingestionTimeline, gin.H{
-						"date":       scrapeDate,
-						"jobs_count": jobsCount,
-					})
-				}
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var dateStr string
+			var cnt int
+			if scanErr := rows.Scan(&dateStr, &cnt); scanErr == nil {
+				dailyCounts[dateStr] += cnt
 			}
 		}
 	}()
@@ -740,35 +955,53 @@ func (h *AdminHandler) GetScraperStats(c *gin.Context) {
 	go func() {
 		defer waitGroup.Done()
 		_ = h.DB.QueryRow(ctx, `
-			SELECT COUNT(*) FILTER (WHERE match_score >= 90) AS tier_90_100,
-			       COUNT(*) FILTER (WHERE match_score >= 80 AND match_score < 90) AS tier_80_89,
-			       COUNT(*) FILTER (WHERE match_score >= 60 AND match_score < 80) AS tier_60_79,
-			       COUNT(*) FILTER (WHERE match_score < 60) AS tier_below_60,
-			       COALESCE(ROUND(AVG(match_score), 1), 0) AS avg_score
+			SELECT COUNT(*) FILTER (WHERE match_score >= 90)::int,
+			       COUNT(*) FILTER (WHERE match_score >= 80 AND match_score < 90)::int,
+			       COUNT(*) FILTER (WHERE match_score >= 60 AND match_score < 80)::int,
+			       COUNT(*) FILTER (WHERE match_score < 60)::int,
+			       COALESCE(SUM(match_score), 0)::bigint
 			FROM user_job_matches;
-		`).Scan(&tier90To100, &tier80To89, &tier60To79, &tierBelow60, &overallAvgScore)
+		`).Scan(&activeTier90, &activeTier80, &activeTier60, &activeTierBelow60, &activeScoreSum)
 	}()
 
 	go func() {
 		defer waitGroup.Done()
-		topCompaniesRows, topCompaniesErr := h.DB.Query(ctx, `
-			SELECT c.name, COUNT(j.id) AS job_count
-			FROM companies c
-			JOIN jobs j ON c.id = j.company_id
-			GROUP BY c.id, c.name
-			ORDER BY job_count DESC
-			LIMIT 10;
+		activeRows, activeErr := h.DB.Query(ctx, `
+			SELECT c.name, counts.cnt
+			FROM (
+				SELECT company_id, COUNT(*)::int AS cnt
+				FROM jobs
+				WHERE company_id IS NOT NULL
+				GROUP BY company_id
+				ORDER BY cnt DESC
+				LIMIT 25
+			) counts
+			JOIN companies c ON c.id = counts.company_id;
 		`)
-		if topCompaniesErr == nil {
-			defer topCompaniesRows.Close()
-			for topCompaniesRows.Next() {
-				var companyName string
-				var companyJobCount int
-				if scanErr := topCompaniesRows.Scan(&companyName, &companyJobCount); scanErr == nil {
-					topCompanies = append(topCompanies, gin.H{
-						"company_name": companyName,
-						"job_count":    companyJobCount,
-					})
+		if activeErr == nil {
+			defer activeRows.Close()
+			for activeRows.Next() {
+				var name string
+				var cnt int
+				if scanErr := activeRows.Scan(&name, &cnt); scanErr == nil {
+					activeCompanyCounts[name] = cnt
+				}
+			}
+		}
+
+		archivedRows, archivedErr := h.DB.Query(ctx, `
+			SELECT company_name, total_jobs::int
+			FROM scraper_archived_company_stats
+			ORDER BY total_jobs DESC
+			LIMIT 25;
+		`)
+		if archivedErr == nil {
+			defer archivedRows.Close()
+			for archivedRows.Next() {
+				var name string
+				var cnt int
+				if scanErr := archivedRows.Scan(&name, &cnt); scanErr == nil {
+					archivedCompanyCounts[name] = cnt
 				}
 			}
 		}
@@ -819,37 +1052,121 @@ func (h *AdminHandler) GetScraperStats(c *gin.Context) {
 
 	waitGroup.Wait()
 
+	sourcesVolume, topVolumeSource, mergedSourcesTotal, mergedRemoteTotal := MergeLifetimeSourceVolumes(activeSources, archivedSources)
+
+	activeJobsTotal := 0
+	activeRemoteTotal := 0
+	for _, item := range activeSources {
+		activeJobsTotal += item.TotalJobs
+		activeRemoteTotal += item.RemoteJobs
+	}
+
+	totalJobs := activeJobsTotal + archivedGlobal.TotalJobs
+	if mergedSourcesTotal > totalJobs {
+		totalJobs = mergedSourcesTotal
+	}
+	remoteJobsCount := activeRemoteTotal + archivedGlobal.RemoteJobs
+	if mergedRemoteTotal > remoteJobsCount {
+		remoteJobsCount = mergedRemoteTotal
+	}
+
 	var remoteJobsPct float64
 	if totalJobs > 0 {
 		remoteJobsPct = math.Round((float64(remoteJobsCount)/float64(totalJobs))*1000) / 10
 	}
 
-	for _, item := range sourcesVolume {
-		sourceTotal, _ := item["total_jobs"].(int)
-		var sharePct float64
-		if totalJobs > 0 {
-			sharePct = math.Round((float64(sourceTotal)/float64(totalJobs))*1000) / 10
-		}
-		item["share_pct"] = sharePct
+	combinedQuality := make(map[string]sourceQualityAggregate, len(activeQuality)+len(archivedQuality))
+	for sourceName, q := range archivedQuality {
+		combinedQuality[sourceName] = q
+	}
+	for sourceName, q := range activeQuality {
+		existing := combinedQuality[sourceName]
+		existing.Source = sourceName
+		existing.EvaluatedCount += q.EvaluatedCount
+		existing.EliteMatches += q.EliteMatches
+		existing.GoodMatches += q.GoodMatches
+		existing.LowMatches += q.LowMatches
+		existing.ScoreSum += q.ScoreSum
+		combinedQuality[sourceName] = existing
 	}
 
-	if sourcesVolume == nil {
-		sourcesVolume = []gin.H{}
+	sourcesQuality := make([]gin.H, 0, len(combinedQuality))
+	type scoredSourceItem struct {
+		entry    gin.H
+		avgScore float64
+		elite    int
+		source   string
 	}
-	if sourcesQuality == nil {
-		sourcesQuality = []gin.H{}
+	scoredSources := make([]scoredSourceItem, 0, len(combinedQuality))
+	for _, item := range combinedQuality {
+		var avgScore, highMatchYieldPct float64
+		if item.EvaluatedCount > 0 {
+			avgScore = math.Round((float64(item.ScoreSum)/float64(item.EvaluatedCount))*10) / 10
+			highMatchYieldPct = math.Round((float64(item.EliteMatches)/float64(item.EvaluatedCount))*1000) / 10
+		}
+		scoredSources = append(scoredSources, scoredSourceItem{
+			avgScore: avgScore,
+			elite:    item.EliteMatches,
+			source:   item.Source,
+			entry: gin.H{
+				"source":               item.Source,
+				"evaluated_count":      item.EvaluatedCount,
+				"avg_score":            avgScore,
+				"elite_matches":        item.EliteMatches,
+				"good_matches":         item.GoodMatches,
+				"low_matches":          item.LowMatches,
+				"high_match_yield_pct": highMatchYieldPct,
+			},
+		})
 	}
-	if ingestionTimeline == nil {
-		ingestionTimeline = []gin.H{}
+	sort.Slice(scoredSources, func(i, j int) bool {
+		if scoredSources[i].avgScore != scoredSources[j].avgScore {
+			return scoredSources[i].avgScore > scoredSources[j].avgScore
+		}
+		if scoredSources[i].elite != scoredSources[j].elite {
+			return scoredSources[i].elite > scoredSources[j].elite
+		}
+		return scoredSources[i].source < scoredSources[j].source
+	})
+	topQualitySource := ""
+	for _, item := range scoredSources {
+		evalCount, _ := item.entry["evaluated_count"].(int)
+		if topQualitySource == "" && evalCount >= 3 {
+			topQualitySource = item.source
+		}
+		sourcesQuality = append(sourcesQuality, item.entry)
 	}
-	if topCompanies == nil {
-		topCompanies = []gin.H{}
+
+	sortedDates := make([]string, 0, len(dailyCounts))
+	for dateStr := range dailyCounts {
+		sortedDates = append(sortedDates, dateStr)
 	}
+	sort.Strings(sortedDates)
+	ingestionTimeline := make([]gin.H, 0, len(sortedDates))
+	for _, dateStr := range sortedDates {
+		ingestionTimeline = append(ingestionTimeline, gin.H{
+			"date":       dateStr,
+			"jobs_count": dailyCounts[dateStr],
+		})
+	}
+
+	topCompanies := MergeLifetimeTopCompanies(activeCompanyCounts, archivedCompanyCounts, 10)
 	if runs == nil {
 		runs = []gin.H{}
 	}
 
+	tier90To100 := activeTier90 + archivedGlobal.Tier90To100
+	tier80To89 := activeTier80 + archivedGlobal.Tier80To89
+	tier60To79 := activeTier60 + archivedGlobal.Tier60To79
+	tierBelow60 := activeTierBelow60 + archivedGlobal.TierBelow60
 	evaluatedJobsCount := tier90To100 + tier80To89 + tier60To79 + tierBelow60
+	totalScoreSum := activeScoreSum + archivedGlobal.ScoreSum
+
+	var overallAvgScore float64
+	if evaluatedJobsCount > 0 {
+		overallAvgScore = math.Round((float64(totalScoreSum)/float64(evaluatedJobsCount))*10) / 10
+	}
+
 	unevaluatedCount := totalJobs - evaluatedJobsCount
 	if unevaluatedCount < 0 {
 		unevaluatedCount = 0
@@ -905,6 +1222,57 @@ func (h *AdminHandler) GetScraperStats(c *gin.Context) {
 	h.statsCachedAt = time.Now()
 	h.statsMu.Unlock()
 
+	if serialized, marshalErr := json.Marshal(responsePayload); marshalErr == nil {
+		_, _ = h.DB.Exec(
+			ctx,
+			`INSERT INTO admin_stats_cache (cache_key, payload, updated_at)
+			 VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
+			 ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = CURRENT_TIMESTAMP;`,
+			scraperStatsCacheKey,
+			string(serialized),
+		)
+	}
+
+	return responsePayload, nil
+}
+
+/*
+GetScraperStats retrieves comprehensive lifetime and active scraper telemetry from cache or indexed aggregations.
+*/
+func (h *AdminHandler) GetScraperStats(c *gin.Context) {
+	if !h.EnsureMasterAdmin(c) {
+		return
+	}
+
+	forceRefresh := c.DefaultQuery("force", "false") == "true"
+	if !forceRefresh {
+		h.statsMu.RLock()
+		cached := h.statsCache
+		cachedAt := h.statsCachedAt
+		h.statsMu.RUnlock()
+
+		if cached != nil {
+			if time.Since(cachedAt) >= scraperStatsCacheTTL {
+				h.triggerBackgroundStatsRefresh()
+			}
+			c.JSON(http.StatusOK, cached)
+			return
+		}
+
+		if persisted, updatedAt, ok := h.loadPersistedStatsCache(c.Request.Context()); ok {
+			h.statsMu.Lock()
+			h.statsCache = persisted
+			h.statsCachedAt = updatedAt
+			h.statsMu.Unlock()
+			if time.Since(updatedAt) >= scraperStatsCacheTTL {
+				h.triggerBackgroundStatsRefresh()
+			}
+			c.JSON(http.StatusOK, persisted)
+			return
+		}
+	}
+
+	responsePayload, _ := h.computeAndStoreScraperStats(c.Request.Context())
 	c.JSON(http.StatusOK, responsePayload)
 }
 

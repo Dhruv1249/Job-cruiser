@@ -437,5 +437,38 @@ void main() {
       expect(find.text("Security Clearance Level"), findsOneWidget);
       expect(find.text("Top Secret / SCI Eligible"), findsOneWidget);
     });
+
+    testWidgets("syncs Quick Fill answers with Open-Overleaf on button tap", (tester) async {
+      tester.view.physicalSize = const Size(1280, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      var syncInvoked = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: QuickFillScreen(
+              initialProfileData: mockProfilePreferences,
+              onSavePreferences: (_) async => true,
+              onSyncOverleaf: () async {
+                syncInvoked = true;
+                return {
+                  "ok": true,
+                  "direction": "pushed",
+                  "files": ["profile/profile.json", "profile/quick_fill.json"],
+                };
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text("Sync Overleaf"));
+      await tester.pumpAndSettle();
+
+      expect(syncInvoked, isTrue);
+      expect(find.text("Synced Quick Fill answers to Open-Overleaf!"), findsOneWidget);
+    });
   });
 }

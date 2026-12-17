@@ -842,3 +842,60 @@ func TestProfileUpdateRequestWithHeadlineAndExperienceTech(testingContext *testi
 	}
 }
 
+/*
+TestNormalizeOverleafSyncDirection verifies valid directions, default behavior, and rejection of unsupported directions.
+*/
+func TestNormalizeOverleafSyncDirection(testingContext *testing.T) {
+	if direction, valid := handlers.NormalizeOverleafSyncDirection(""); !valid || direction != "auto" {
+		testingContext.Fatalf("expected empty direction to default to auto, got (%q, %v)", direction, valid)
+	}
+	if direction, valid := handlers.NormalizeOverleafSyncDirection(" PUSH "); !valid || direction != "push" {
+		testingContext.Fatalf("expected PUSH to normalize to push, got (%q, %v)", direction, valid)
+	}
+	if direction, valid := handlers.NormalizeOverleafSyncDirection("pull"); !valid || direction != "pull" {
+		testingContext.Fatalf("expected pull to remain valid, got (%q, %v)", direction, valid)
+	}
+	if _, valid := handlers.NormalizeOverleafSyncDirection("sideways"); valid {
+		testingContext.Fatalf("expected invalid direction to fail validation")
+	}
+}
+
+/*
+TestPreferencesRequestWithMatchingPromptAndDealbreakers verifies new matching prompt, strictness, dealbreakers, and FX fields bind accurately.
+*/
+func TestPreferencesRequestWithMatchingPromptAndDealbreakers(testingContext *testing.T) {
+	payload := map[string]interface{}{
+		"full_name":                "Alex Candidate",
+		"custom_matching_prompt":   "Prioritize Go backend startups, avoid PHP agencies",
+		"matching_strictness":      "strict",
+		"min_match_score_cutoff":   55,
+		"target_seniorities":       []string{"entry", "mid"},
+		"target_employment_types":  []string{"full_time", "intern_ppo"},
+		"excluded_keywords":        []string{"wordpress", "php"},
+		"excluded_companies":       []string{"LegacyCorp"},
+		"preferred_salary_period":  "yearly",
+		"use_feedback_calibration": true,
+	}
+	encoded, _ := json.Marshal(payload)
+
+	var req handlers.PreferencesRequest
+	if err := json.Unmarshal(encoded, &req); err != nil {
+		testingContext.Fatalf("failed unmarshaling PreferencesRequest: %v", err)
+	}
+	if req.CustomMatchingPrompt == "" || req.MatchingStrictness != "strict" || req.MinMatchScoreCutoff != 55 {
+		testingContext.Fatalf("unexpected matching prompt/strictness fields: %+v", req)
+	}
+	if len(req.TargetEmploymentTypes) != 2 || len(req.ExcludedKeywords) != 2 || len(req.ExcludedCompanies) != 1 {
+		testingContext.Fatalf("unexpected arrays on PreferencesRequest: %+v", req)
+	}
+	if req.UseFeedbackCalibration == nil || !*req.UseFeedbackCalibration {
+		testingContext.Fatalf("expected UseFeedbackCalibration to be true")
+	}
+	if normalized := handlers.NormalizeMatchingStrictness(" STRICT "); normalized != "strict" {
+		testingContext.Fatalf("expected strict normalization, got %s", normalized)
+	}
+	if normalized := handlers.NormalizeMatchingStrictness("unknown"); normalized != "balanced" {
+		testingContext.Fatalf("expected balanced fallback, got %s", normalized)
+	}
+}
+

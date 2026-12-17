@@ -23,6 +23,7 @@ import 'screens/tailored_documents_screen.dart' show TailoredDocumentsScreen;
 import 'widgets/job_filter_bar.dart';
 import 'widgets/job_filter_dialog.dart';
 import 'widgets/job_detail_panel.dart';
+import 'widgets/matched_jobs_insights_sheet.dart';
 import 'widgets/update_banner.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
@@ -517,6 +518,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   bool _isMatchEngineRunning = false;
   int _pendingMatchCount = 0;
   int _unreadNotificationCount = 0;
+  Map<String, dynamic>? _matchedStats;
   Timer? _notificationPollingTimer;
   Timer? _searchDebounceTimer;
   PendingUpdate? _pendingUpdate;
@@ -661,6 +663,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     _loadUnreadNotificationsCount();
 
     final statusFuture = _apiService.fetchMatchStatus();
+    final statsFuture = _apiService.fetchMatchedJobsStats();
     final jobsFuture = _apiService.fetchMatchedJobs(
       minScore: _filterState.minScore,
       maxScore: _filterState.maxScore,
@@ -674,18 +677,29 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       applicationStatus: _filterState.applicationStatus,
       searchQuery: _filterState.searchQuery,
       source: _filterState.source,
+      workModels: _filterState.workModels,
+      employmentTypes: _filterState.employmentTypes,
+      seniorities: _filterState.seniorities,
+      salaryMinUSD: _filterState.salaryMinUSD,
+      salaryDisclosedOnly: _filterState.salaryDisclosedOnly,
+      maxRequiredYoE: _filterState.maxRequiredYoE,
+      easyApplyOnly: _filterState.easyApplyOnly,
+      tailoredOnly: _filterState.tailoredOnly,
+      criteriaMetOnly: _filterState.criteriaMetOnly,
       offset: 0,
       limit: 50,
     );
 
-    final results = await Future.wait([statusFuture, jobsFuture]);
+    final results = await Future.wait([statusFuture, jobsFuture, statsFuture]);
     final status = results[0] as Map<String, dynamic>;
     final jobs = results[1] as List<MatchedJob>;
+    final stats = results[2] as Map<String, dynamic>?;
 
     if (!mounted) return;
 
     setState(() {
       _matchedJobs = jobs;
+      _matchedStats = stats;
       _isMatchEngineRunning = status['is_evaluating'] == true;
       _pendingMatchCount = (status['pending_count'] as num?)?.toInt() ?? 0;
       _isLoading = false;
@@ -724,6 +738,15 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       applicationStatus: _filterState.applicationStatus,
       searchQuery: _filterState.searchQuery,
       source: _filterState.source,
+      workModels: _filterState.workModels,
+      employmentTypes: _filterState.employmentTypes,
+      seniorities: _filterState.seniorities,
+      salaryMinUSD: _filterState.salaryMinUSD,
+      salaryDisclosedOnly: _filterState.salaryDisclosedOnly,
+      maxRequiredYoE: _filterState.maxRequiredYoE,
+      easyApplyOnly: _filterState.easyApplyOnly,
+      tailoredOnly: _filterState.tailoredOnly,
+      criteriaMetOnly: _filterState.criteriaMetOnly,
       offset: nextOffset,
       limit: 50,
     );
@@ -975,6 +998,19 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                   child: Column(
                     children: [
                       _buildDesktopFeedHeader(),
+                      MatchedJobsStatsStrip(
+                        stats: _matchedStats,
+                        onApplyQuickFilter: _onFilterStateUpdated,
+                        onOpenInsights: () {
+                          if (_matchedStats != null) {
+                            MatchedJobsInsightsSheet.show(
+                              context,
+                              stats: _matchedStats!,
+                              onApplyFilter: _onFilterStateUpdated,
+                            );
+                          }
+                        },
+                      ),
                       _buildSearchBar(),
                       JobFilterBar(
                         filterState: _filterState,
@@ -1087,6 +1123,19 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       child: Column(
         children: [
           if (_isMatchEngineRunning) _buildBackgroundStatusBanner(),
+          MatchedJobsStatsStrip(
+            stats: _matchedStats,
+            onApplyQuickFilter: _onFilterStateUpdated,
+            onOpenInsights: () {
+              if (_matchedStats != null) {
+                MatchedJobsInsightsSheet.show(
+                  context,
+                  stats: _matchedStats!,
+                  onApplyFilter: _onFilterStateUpdated,
+                );
+              }
+            },
+          ),
           _buildSearchBar(),
           JobFilterBar(
             filterState: _filterState,

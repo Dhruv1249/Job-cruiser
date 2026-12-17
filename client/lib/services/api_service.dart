@@ -278,6 +278,15 @@ class ApiService {
     String applicationStatus = 'all',
     String searchQuery = '',
     String source = 'all',
+    List<String> workModels = const [],
+    List<String> employmentTypes = const [],
+    List<String> seniorities = const [],
+    int? salaryMinUSD,
+    bool salaryDisclosedOnly = false,
+    int? maxRequiredYoE,
+    bool easyApplyOnly = false,
+    bool tailoredOnly = false,
+    bool criteriaMetOnly = false,
     int limit = 50,
     int offset = 0,
   }) async {
@@ -307,6 +316,33 @@ class ApiService {
       }
       if (source != 'all' && source.trim().isNotEmpty) {
         queryParams['source'] = source.trim();
+      }
+      if (workModels.isNotEmpty) {
+        queryParams['work_models'] = workModels.join(',');
+      }
+      if (employmentTypes.isNotEmpty) {
+        queryParams['employment_types'] = employmentTypes.join(',');
+      }
+      if (seniorities.isNotEmpty) {
+        queryParams['seniorities'] = seniorities.join(',');
+      }
+      if (salaryMinUSD != null && salaryMinUSD > 0) {
+        queryParams['salary_min_usd'] = salaryMinUSD;
+      }
+      if (salaryDisclosedOnly) {
+        queryParams['salary_disclosed_only'] = true;
+      }
+      if (maxRequiredYoE != null && maxRequiredYoE > 0) {
+        queryParams['max_yoe'] = maxRequiredYoE;
+      }
+      if (easyApplyOnly) {
+        queryParams['easy_apply_only'] = true;
+      }
+      if (tailoredOnly) {
+        queryParams['tailored_only'] = true;
+      }
+      if (criteriaMetOnly) {
+        queryParams['criteria_met_only'] = true;
       }
 
       final response = await _dio.get(
@@ -613,6 +649,52 @@ class ApiService {
     }
   }
 
+  /// Fetches ATS-grade per-user matched jobs analytics and AI calibration metrics.
+  Future<Map<String, dynamic>?> fetchMatchedJobsStats({int days = 30}) async {
+    try {
+      final response = await _dio.get('/jobs/matched/stats', queryParameters: {'days': days});
+      if (response.statusCode == 200 && response.data is Map<String, dynamic>) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      return null;
+    } catch (e) {
+      _logger.e(e);
+      return null;
+    }
+  }
+
+  /// Fetches active USD-based FX conversion rates for salary comparison UI.
+  Future<Map<String, double>> fetchCurrencyRates() async {
+    try {
+      final response = await _dio.get('/currencies/rates');
+      if (response.statusCode == 200 && response.data is Map && response.data['rates'] is Map) {
+        final rawRates = response.data['rates'] as Map;
+        final Map<String, double> parsed = {};
+        rawRates.forEach((key, value) {
+          if (value is num) {
+            parsed[key.toString().toUpperCase()] = value.toDouble();
+          }
+        });
+        return parsed;
+      }
+      return {'USD': 1.0, 'INR': 85.0, 'EUR': 0.92, 'GBP': 0.79};
+    } catch (e) {
+      _logger.e(e);
+      return {'USD': 1.0, 'INR': 85.0, 'EUR': 0.92, 'GBP': 0.79};
+    }
+  }
+
+  /// Clears existing matches for the calling user and schedules background re-evaluation.
+  Future<bool> resetUserMatches() async {
+    try {
+      final response = await _dio.post('/user/reset-matches');
+      return response.statusCode == 200;
+    } catch (e) {
+      _logger.e(e);
+      return false;
+    }
+  }
+
   /// Fetches active master keywords dictionary for Master Admin.
   Future<List<Map<String, dynamic>>> fetchMasterKeywordsForAdmin() async {
     try {
@@ -803,10 +885,13 @@ class ApiService {
     }
   }
 
-  /// Synchronizes candidate profile files (JSON, Markdown, LaTeX vars) to Open-Overleaf.
-  Future<Map<String, dynamic>?> syncProfileToOverleaf() async {
+  /// Synchronizes candidate profile and Quick Fill files bidirectionally with Open-Overleaf.
+  Future<Map<String, dynamic>?> syncProfileToOverleaf({String direction = 'auto'}) async {
     try {
-      final response = await _dio.post('/overleaf/sync-profile');
+      final response = await _dio.post(
+        '/overleaf/sync-profile',
+        data: {'direction': direction},
+      );
       if (response.statusCode == 200 && response.data is Map<String, dynamic>) {
         return Map<String, dynamic>.from(response.data as Map);
       }

@@ -273,3 +273,45 @@ func TestBuildMatchedJobsSQLShortSearchSkipsTrigramAndHonorsOmitDescription(t *t
 		t.Errorf("expected explicit sort_by=date_desc to be preserved")
 	}
 }
+
+/*
+TestBuildMatchedJobsSQLATSFilters verifies work models, employment types, salary USD, YoE, easy apply, and tailored filters.
+*/
+func TestBuildMatchedJobsSQLATSFilters(t *testing.T) {
+	sqlQuery, args := handlers.BuildMatchedJobsSQL(handlers.MatchedJobsQueryOptions{
+		UserID:              "user-uuid-2",
+		MaxScore:            100,
+		WorkModels:          []string{"remote", "hybrid"},
+		EmploymentTypes:     []string{"full_time", "intern_ppo"},
+		Seniorities:         []string{"entry", "mid"},
+		SalaryMinUSD:        50000,
+		SalaryDisclosedOnly: true,
+		MaxRequiredYoE:      3,
+		EasyApplyOnly:       true,
+		TailoredOnly:        true,
+		CriteriaMetOnly:     true,
+		SortBy:              "salary_desc",
+		Limit:               30,
+		Offset:              0,
+	})
+
+	requiredFragments := []string{
+		"LOWER(COALESCE(j.work_model",
+		"LOWER(COALESCE(j.employment_type, j.job_type, ''))",
+		"j.salary_min_usd",
+		"j.salary_max_usd",
+		"j.inferred_required_yoe",
+		"j.is_easy_apply = true",
+		"resume_versions",
+		"COALESCE(ujm.notification_criteria_met, false) = true",
+		"COALESCE(j.salary_max_usd, j.salary_min_usd, j.salary_max, j.salary_min, 0) DESC",
+	}
+	for _, fragment := range requiredFragments {
+		if !strings.Contains(sqlQuery, fragment) {
+			t.Errorf("expected SQL fragment %q in generated query:\n%s", fragment, sqlQuery)
+		}
+	}
+	if len(args) < 6 {
+		t.Errorf("expected bound SQL arguments for ATS filters, got %d", len(args))
+	}
+}

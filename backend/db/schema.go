@@ -371,6 +371,9 @@ var schemaQueries = []string{
 	`ALTER TABLE user_overleaf_config ADD COLUMN IF NOT EXISTS auto_sync_profile BOOLEAN DEFAULT true;`,
 	`ALTER TABLE user_overleaf_config ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;`,
 	`ALTER TABLE user_overleaf_config ADD COLUMN IF NOT EXISTS sync_interval_hours INTEGER DEFAULT 24;`,
+	`ALTER TABLE user_overleaf_config ADD COLUMN IF NOT EXISTS last_synced_profile_hash TEXT DEFAULT '';`,
+	`ALTER TABLE user_overleaf_config ADD COLUMN IF NOT EXISTS last_synced_quick_fill_hash TEXT DEFAULT '';`,
+	`ALTER TABLE user_overleaf_config ADD COLUMN IF NOT EXISTS last_synced_direction VARCHAR(20) DEFAULT '';`,
 	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_period VARCHAR(20);`,
 	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS employment_type VARCHAR(30);`,
 	`CREATE INDEX IF NOT EXISTS idx_jobs_company_id ON jobs(company_id);`,
@@ -415,6 +418,74 @@ var schemaQueries = []string{
 			ON CONFLICT (url_hash) DO NOTHING;
 		END IF;
 	END $$;`,
+	`CREATE TABLE IF NOT EXISTS scraper_archived_global_stats (
+		id INTEGER PRIMARY KEY DEFAULT 1,
+		total_jobs BIGINT NOT NULL DEFAULT 0,
+		remote_jobs BIGINT NOT NULL DEFAULT 0,
+		evaluated_jobs BIGINT NOT NULL DEFAULT 0,
+		tier_90_100 BIGINT NOT NULL DEFAULT 0,
+		tier_80_89 BIGINT NOT NULL DEFAULT 0,
+		tier_60_79 BIGINT NOT NULL DEFAULT 0,
+		tier_below_60 BIGINT NOT NULL DEFAULT 0,
+		score_sum BIGINT NOT NULL DEFAULT 0,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`CREATE TABLE IF NOT EXISTS scraper_archived_source_stats (
+		source TEXT PRIMARY KEY,
+		total_jobs BIGINT NOT NULL DEFAULT 0,
+		remote_jobs BIGINT NOT NULL DEFAULT 0,
+		onsite_jobs BIGINT NOT NULL DEFAULT 0,
+		evaluated_jobs BIGINT NOT NULL DEFAULT 0,
+		elite_matches BIGINT NOT NULL DEFAULT 0,
+		good_matches BIGINT NOT NULL DEFAULT 0,
+		low_matches BIGINT NOT NULL DEFAULT 0,
+		score_sum BIGINT NOT NULL DEFAULT 0,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`CREATE TABLE IF NOT EXISTS scraper_archived_company_stats (
+		company_name TEXT PRIMARY KEY,
+		total_jobs BIGINT NOT NULL DEFAULT 0,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`CREATE TABLE IF NOT EXISTS scraper_archived_daily_stats (
+		scrape_date DATE PRIMARY KEY,
+		jobs_count BIGINT NOT NULL DEFAULT 0,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`CREATE TABLE IF NOT EXISTS admin_stats_cache (
+		cache_key TEXT PRIMARY KEY,
+		payload JSONB NOT NULL,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_stats_cover ON jobs(source, is_remote, scraped_at DESC) INCLUDE (company_id);`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_id_source_cover ON jobs(id) INCLUDE (source);`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_company_id_cover ON jobs(company_id) WHERE company_id IS NOT NULL;`,
+	`CREATE INDEX IF NOT EXISTS idx_user_job_matches_stats_cover ON user_job_matches(job_id, match_score);`,
+	`CREATE INDEX IF NOT EXISTS idx_scraper_runs_started_at_desc ON scraper_runs(started_at DESC);`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS custom_matching_prompt TEXT DEFAULT '';`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS matching_strictness VARCHAR(20) DEFAULT 'balanced';`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS min_match_score_cutoff INTEGER DEFAULT 35;`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS target_seniorities JSONB DEFAULT '[]'::jsonb;`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS target_employment_types JSONB DEFAULT '[]'::jsonb;`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS excluded_keywords JSONB DEFAULT '[]'::jsonb;`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS excluded_companies JSONB DEFAULT '[]'::jsonb;`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS preferred_salary_period VARCHAR(20) DEFAULT 'yearly';`,
+	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS use_feedback_calibration BOOLEAN DEFAULT true;`,
+	`ALTER TABLE user_preferences ALTER COLUMN target_locations SET DEFAULT '["Global Remote"]'::jsonb;`,
+	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS work_model VARCHAR(50);`,
+	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS inferred_required_yoe INTEGER;`,
+	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_min_usd INTEGER;`,
+	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_max_usd INTEGER;`,
+	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS notification_criteria_met BOOLEAN DEFAULT true;`,
+	`CREATE TABLE IF NOT EXISTS currency_exchange_rates (
+		currency_code VARCHAR(10) PRIMARY KEY,
+		rate_from_usd DOUBLE PRECISION NOT NULL,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_work_model_scraped ON jobs(work_model, scraped_at DESC) WHERE work_model IS NOT NULL;`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_employment_type_scraped ON jobs(employment_type, scraped_at DESC) WHERE employment_type IS NOT NULL;`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_salary_usd ON jobs(salary_min_usd) WHERE salary_min_usd IS NOT NULL;`,
+	`CREATE INDEX IF NOT EXISTS idx_jobs_inferred_yoe ON jobs(inferred_required_yoe) WHERE inferred_required_yoe IS NOT NULL;`,
 }
 
 // InitSchema executes the queries in sequence.

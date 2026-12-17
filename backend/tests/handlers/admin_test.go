@@ -312,3 +312,62 @@ func TestAdminHandlerInvalidateScraperStatsCache(t *testing.T) {
 	handler.InvalidateScraperStatsCache()
 }
 
+/*
+TestMergeLifetimeSourceVolumes verifies active and archived per-source metrics are merged and sorted accurately.
+*/
+func TestMergeLifetimeSourceVolumes(t *testing.T) {
+	active := map[string]handlers.SourceVolumeAggregate{
+		"indeed": {Source: "indeed", TotalJobs: 120000, JobsLast24h: 3000, JobsLast7d: 25000, RemoteJobs: 10000, OnsiteJobs: 110000},
+		"ashby":  {Source: "ashby", TotalJobs: 500, JobsLast24h: 20, JobsLast7d: 100, RemoteJobs: 200, OnsiteJobs: 300},
+	}
+	archived := map[string]handlers.SourceVolumeAggregate{
+		"indeed":          {Source: "indeed", TotalJobs: 500000, RemoteJobs: 40000, OnsiteJobs: 460000},
+		"smartrecruiters": {Source: "smartrecruiters", TotalJobs: 2000, RemoteJobs: 500, OnsiteJobs: 1500},
+	}
+
+	merged, topSource, totalJobs, remoteJobs := handlers.MergeLifetimeSourceVolumes(active, archived)
+	if len(merged) != 3 {
+		t.Fatalf("expected 3 merged sources, got %d", len(merged))
+	}
+	if topSource != "indeed" {
+		t.Fatalf("expected indeed as top source, got %s", topSource)
+	}
+	if totalJobs != 622500 {
+		t.Fatalf("expected totalJobs 622500, got %d", totalJobs)
+	}
+	if remoteJobs != 50700 {
+		t.Fatalf("expected remoteJobs 50700, got %d", remoteJobs)
+	}
+	if merged[0]["total_jobs"] != 620000 {
+		t.Fatalf("expected indeed total_jobs 620000, got %v", merged[0]["total_jobs"])
+	}
+	if merged[2]["source"] != "ashby" {
+		t.Fatalf("expected ashby sorted third, got %v", merged[2]["source"])
+	}
+}
+
+/*
+TestMergeLifetimeTopCompanies verifies active and archived company job counts combine and sort top-N accurately.
+*/
+func TestMergeLifetimeTopCompanies(t *testing.T) {
+	active := map[string]int{
+		"Google": 1800,
+		"Stripe": 400,
+	}
+	archived := map[string]int{
+		"Google": 4200,
+		"Amazon": 5100,
+	}
+
+	top := handlers.MergeLifetimeTopCompanies(active, archived, 10)
+	if len(top) != 3 {
+		t.Fatalf("expected 3 companies, got %d", len(top))
+	}
+	if top[0]["company_name"] != "Google" || top[0]["job_count"] != 6000 {
+		t.Fatalf("expected Google first with 6000, got %+v", top[0])
+	}
+	if top[1]["company_name"] != "Amazon" || top[1]["job_count"] != 5100 {
+		t.Fatalf("expected Amazon second with 5100, got %+v", top[1])
+	}
+}
+

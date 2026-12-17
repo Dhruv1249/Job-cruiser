@@ -40,14 +40,80 @@ const (
 	httpTimeoutDuration             = 10 * time.Minute
 	probeRetryDelaySeconds          = 60
 	maxProbeAttempts                = 3
+	defaultNvidiaThinkingMode       = "disabled"
 )
 
-// NvidiaNimService manages single-key AI job matching, CV parsing, and queue preemption for NVIDIA NIM API.
+/*
+NvidiaNimConfig holds runtime-configurable settings for NVIDIA NIM API requests and batching, sourced from environment variables.
+*/
+type NvidiaNimConfig struct {
+	Endpoint              string
+	ModelName             string
+	BatchTokenBudget      int
+	MaxOutputTokens       int
+	MaxJobsPerBatch       int
+	WorkerConcurrency     int
+	RateLimitRPM          int
+	MaxDescLength         int
+	TickerIntervalSeconds int
+	MatchMinThreshold     int
+	HTTPTimeoutSeconds    int
+	ThinkingMode          string
+}
+
+func parseEnvPositiveInt(envKey string, fallback int) int {
+	rawValue := strings.TrimSpace(os.Getenv(envKey))
+	if rawValue == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(rawValue)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
+}
+
+/*
+LoadNvidiaNimConfigFromEnv reads all NVIDIA NIM runtime settings from environment variables with safe defaults.
+*/
+func LoadNvidiaNimConfigFromEnv() NvidiaNimConfig {
+	endpoint := strings.TrimSpace(os.Getenv("NVIDIA_API_ENDPOINT"))
+	if endpoint == "" {
+		endpoint = defaultNvidiaNimEndpoint
+	}
+	modelName := strings.TrimSpace(os.Getenv("NVIDIA_MODEL"))
+	if modelName == "" {
+		modelName = defaultNvidiaNimModel
+	}
+	thinkingMode := strings.TrimSpace(os.Getenv("NVIDIA_THINKING_MODE"))
+	if thinkingMode == "" {
+		thinkingMode = defaultNvidiaThinkingMode
+	}
+	return NvidiaNimConfig{
+		Endpoint:              endpoint,
+		ModelName:             modelName,
+		BatchTokenBudget:      parseEnvPositiveInt("NVIDIA_BATCH_TOKEN_BUDGET", maxTargetTokensPerPrompt),
+		MaxOutputTokens:       parseEnvPositiveInt("NVIDIA_MAX_OUTPUT_TOKENS", maxOutputTokensPerBatch),
+		MaxJobsPerBatch:       parseEnvPositiveInt("NVIDIA_MAX_JOBS_PER_BATCH", maxJobsPerBatch),
+		WorkerConcurrency:     parseEnvPositiveInt("NVIDIA_WORKER_CONCURRENCY", backgroundWorkerBatchSize),
+		RateLimitRPM:          parseEnvPositiveInt("NVIDIA_RATE_LIMIT_RPM", tokenBucketRatePerMinute),
+		MaxDescLength:         parseEnvPositiveInt("NVIDIA_MAX_DESC_LENGTH", maxJobDescriptionLength),
+		TickerIntervalSeconds: parseEnvPositiveInt("NVIDIA_TICKER_INTERVAL_SECONDS", backgroundTickerIntervalSeconds),
+		MatchMinThreshold:     parseEnvPositiveInt("NVIDIA_MATCH_MIN_THRESHOLD", matchScoreMinThreshold),
+		HTTPTimeoutSeconds:    parseEnvPositiveInt("NVIDIA_HTTP_TIMEOUT_SECONDS", int(httpTimeoutDuration.Seconds())),
+		ThinkingMode:          thinkingMode,
+	}
+}
+
+/*
+NvidiaNimService manages single-key AI job matching, CV parsing, and queue preemption for NVIDIA NIM API.
+*/
 type NvidiaNimService struct {
 	DB                           *pgxpool.Pool
 	APIKey                       string
 	Endpoint                     string
 	ModelName                    string
+	Config                       NvidiaNimConfig
 	HTTPClient                   *http.Client
 	FCMService                   *FCMService
 	queueMutex                   sync.RWMutex
@@ -85,6 +151,19 @@ type UserProfileData struct {
 	OpenSourceSummary                 string   `json:"open_source_summary"`
 	AchievementsSummary               string   `json:"achievements_summary"`
 	CertificationsSummary             string   `json:"certifications_summary"`
+	CustomMatchingPrompt              string   `json:"custom_matching_prompt"`
+	MatchingStrictness                string   `json:"matching_strictness"`
+	MinMatchScoreCutoff               int      `json:"min_match_score_cutoff"`
+	TargetSeniorities                 []string `json:"target_seniorities"`
+	TargetEmploymentTypes             []string `json:"target_employment_types"`
+	ExcludedKeywords                  []string `json:"excluded_keywords"`
+	ExcludedCompanies                 []string `json:"excluded_companies"`
+	MinSalary                         int      `json:"min_salary"`
+	Currency                          string   `json:"currency"`
+	PreferredSalaryPeriod             string   `json:"preferred_salary_period"`
+	UseFeedbackCalibration            bool     `json:"use_feedback_calibration"`
+	CalibrationPromptText             string   `json:"calibration_prompt_text"`
+	FXPromptText                      string   `json:"fx_prompt_text"`
 	FCMToken                          string   `json:"fcm_token"`
 }
 
@@ -337,27 +416,25 @@ type nvidiaStreamChunk struct {
 	} `json:"choices"`
 }
 
-// NewNvidiaNimService initializes the single-key NVIDIA NIM service using provided environment values
-// and starts a background token-bucket goroutine that emits one token every (60/tokenBucketRatePerMinute)
-// seconds, enforcing the global outbound request rate across all concurrent workers.
+/*
+NewNvidiaNimService initializes the NVIDIA NIM service from environment configuration and starts the token-bucket rate limiter.
+*/
 func NewNvidiaNimService(databasePool *pgxpool.Pool, rawApiKey string) *NvidiaNimService {
+	config := LoadNvidiaNimConfigFromEnv()
 	apiKey := strings.TrimSpace(rawApiKey)
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(os.Getenv("NVIDIA_API_KEY"))
 	}
-	modelName := strings.TrimSpace(os.Getenv("NVIDIA_MODEL"))
-	if modelName == "" {
-		modelName = defaultNvidiaNimModel
-	}
 
-	tokenIntervalSeconds := 60.0 / float64(tokenBucketRatePerMinute)
+	tokenIntervalSeconds := 60.0 / float64(config.RateLimitRPM)
 	tokenInterval := time.Duration(tokenIntervalSeconds * float64(time.Second))
 
 	service := &NvidiaNimService{
 		DB:          databasePool,
 		APIKey:      apiKey,
-		Endpoint:    defaultNvidiaNimEndpoint,
-		ModelName:   modelName,
+		Endpoint:    config.Endpoint,
+		ModelName:   config.ModelName,
+		Config:      config,
 		HTTPClient:  &http.Client{Timeout: 0},
 		tokenBucket: make(chan struct{}, 1),
 	}
@@ -373,8 +450,8 @@ func NewNvidiaNimService(databasePool *pgxpool.Pool, rawApiKey string) *NvidiaNi
 		}
 	}()
 
-	log.Printf("[NvidiaNimService] Initialized with single NVIDIA API Key (Model: %s, Rate: %d RPM / 1 token per %.1fs)",
-		modelName, tokenBucketRatePerMinute, tokenIntervalSeconds)
+	log.Printf("[NvidiaNimService] Initialized with single NVIDIA API Key (Model: %s, Budget: %d, MaxOut: %d, Concurrency: %d, Rate: %d RPM / 1 token per %.1fs)",
+		config.ModelName, config.BatchTokenBudget, config.MaxOutputTokens, config.WorkerConcurrency, config.RateLimitRPM, tokenIntervalSeconds)
 	return service
 }
 
@@ -442,10 +519,20 @@ func (s *NvidiaNimService) FillTokenBucketForTest() {
 	}()
 }
 
-// StartBackgroundScheduler starts a 10-minute periodic background ticker executing pending job evaluations.
+func (s *NvidiaNimService) effectiveConfig() NvidiaNimConfig {
+	if s != nil && s.Config.BatchTokenBudget > 0 {
+		return s.Config
+	}
+	return LoadNvidiaNimConfigFromEnv()
+}
+
+/*
+StartBackgroundScheduler starts the periodic background ticker executing pending job evaluations.
+*/
 func (s *NvidiaNimService) StartBackgroundScheduler(ctx context.Context) {
-	ticker := time.NewTicker(time.Duration(backgroundTickerIntervalSeconds) * time.Second)
-	log.Printf("[NvidiaNimService] Started %d-second background ticker scheduler.", backgroundTickerIntervalSeconds)
+	cfg := s.effectiveConfig()
+	ticker := time.NewTicker(time.Duration(cfg.TickerIntervalSeconds) * time.Second)
+	log.Printf("[NvidiaNimService] Started %d-second background ticker scheduler.", cfg.TickerIntervalSeconds)
 
 	go func() {
 		for {
@@ -510,13 +597,19 @@ func (s *NvidiaNimService) EvaluatePendingForAllUsersWithResult(ctx context.Cont
 		return true
 	}
 
-	jobBatches := buildMultiJobTokenBatches(ctx, pendingJobs, CalculateNvidiaJobBatchTokenBudget(userProfiles))
+	cfg := s.effectiveConfig()
+	jobBatches := buildMultiJobTokenBatchesWithLimits(ctx, pendingJobs, CalculateNvidiaJobBatchTokenBudget(userProfiles), cfg.MaxJobsPerBatch, cfg.MaxDescLength)
 	if len(jobBatches) == 0 {
 		return true
 	}
 
+	workerCount := cfg.WorkerConcurrency
+	if workerCount <= 0 {
+		workerCount = backgroundWorkerBatchSize
+	}
+
 	log.Printf("[NvidiaNimService] Starting evaluation pass for %d active users across %d pending jobs...", len(userProfiles), len(pendingJobs))
-	log.Printf("[NvidiaNimService] Dispatching continuous pipeline: %d max concurrent workers across %d total batches...", backgroundWorkerBatchSize, len(jobBatches))
+	log.Printf("[NvidiaNimService] Dispatching continuous pipeline: %d max concurrent workers across %d total batches...", workerCount, len(jobBatches))
 
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
@@ -526,8 +619,8 @@ func (s *NvidiaNimService) EvaluatePendingForAllUsersWithResult(ctx context.Cont
 	var syncMutex sync.Mutex
 	var workerWaitGroup sync.WaitGroup
 
-	workerPool := make(chan int, backgroundWorkerBatchSize)
-	for i := 1; i <= backgroundWorkerBatchSize; i++ {
+	workerPool := make(chan int, workerCount)
+	for i := 1; i <= workerCount; i++ {
 		workerPool <- i
 	}
 
@@ -614,7 +707,8 @@ func (s *NvidiaNimService) EvaluateForSingleUserWithResult(ctx context.Context, 
 		return true
 	}
 
-	jobBatches := buildMultiJobTokenBatches(ctx, unmatchedJobs, CalculateNvidiaJobBatchTokenBudget([]UserProfileData{*profile}))
+	cfg := s.effectiveConfig()
+	jobBatches := buildMultiJobTokenBatchesWithLimits(ctx, unmatchedJobs, CalculateNvidiaJobBatchTokenBudget([]UserProfileData{*profile}), cfg.MaxJobsPerBatch, cfg.MaxDescLength)
 	evaluatedJobIDs := make(map[string]bool)
 	var syncMutex sync.Mutex
 	var workerWaitGroup sync.WaitGroup
@@ -625,12 +719,17 @@ func (s *NvidiaNimService) EvaluateForSingleUserWithResult(ctx context.Context, 
 
 	s.consecutiveFailures.Store(0)
 
+	workerCount := cfg.WorkerConcurrency
+	if workerCount <= 0 {
+		workerCount = backgroundWorkerBatchSize
+	}
+
 	for index := 0; index < len(jobBatches); index++ {
 		if workerCtx.Err() != nil || hasCircuitBroken.Load() {
 			break
 		}
 
-		if index > 0 && index%backgroundWorkerBatchSize == 0 {
+		if index > 0 && index%workerCount == 0 {
 			workerWaitGroup.Wait()
 			time.Sleep(2 * time.Second)
 		}
@@ -686,7 +785,7 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		MaxTokens:   50,
 		Stream:      false,
 		ChatTemplateKwargs: &nvidiaChatTemplateKwargs{
-			ThinkingMode: "disabled",
+			ThinkingMode: s.effectiveConfig().ThinkingMode,
 		},
 	}
 
@@ -707,7 +806,7 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 			return false
 		}
 
-		probeCtx, cancelProbe := context.WithTimeout(ctx, httpTimeoutDuration)
+		probeCtx, cancelProbe := context.WithTimeout(ctx, time.Duration(s.effectiveConfig().HTTPTimeoutSeconds)*time.Second)
 		httpRequest, errReq := http.NewRequestWithContext(probeCtx, http.MethodPost, s.Endpoint, bytes.NewBuffer(jsonBytes))
 		if errReq != nil {
 			cancelProbe()
@@ -935,18 +1034,10 @@ func calculateExactSubwordTokens(text string) int {
 }
 
 /*
-ResolveNvidiaBatchTokenBudget returns the configured total input token budget per NVIDIA NIM batch request, defaulting to 100000.
+ResolveNvidiaBatchTokenBudget returns the configured total input token budget per NVIDIA NIM batch request.
 */
 func ResolveNvidiaBatchTokenBudget() int {
-	rawValue := strings.TrimSpace(os.Getenv("NVIDIA_BATCH_TOKEN_BUDGET"))
-	if rawValue == "" {
-		return maxTargetTokensPerPrompt
-	}
-	parsed, err := strconv.Atoi(rawValue)
-	if err != nil || parsed <= 0 {
-		return maxTargetTokensPerPrompt
-	}
-	return parsed
+	return parseEnvPositiveInt("NVIDIA_BATCH_TOKEN_BUDGET", maxTargetTokensPerPrompt)
 }
 
 /*
@@ -964,18 +1055,29 @@ func CalculateNvidiaJobBatchTokenBudget(userProfiles []UserProfileData) int {
 }
 
 func buildMultiJobTokenBatches(ctx context.Context, allJobs []JobSnippetData, targetTokenBudget int) [][]JobSnippetData {
+	cfg := LoadNvidiaNimConfigFromEnv()
+	return buildMultiJobTokenBatchesWithLimits(ctx, allJobs, targetTokenBudget, cfg.MaxJobsPerBatch, cfg.MaxDescLength)
+}
+
+func buildMultiJobTokenBatchesWithLimits(ctx context.Context, allJobs []JobSnippetData, targetTokenBudget int, maxBatchJobs int, maxDescLen int) [][]JobSnippetData {
+	if maxBatchJobs <= 0 {
+		maxBatchJobs = maxJobsPerBatch
+	}
+	if maxDescLen <= 0 {
+		maxDescLen = maxJobDescriptionLength
+	}
 	var resultBatches [][]JobSnippetData
 	var currentBatch []JobSnippetData
 	currentTokens := 0
 
 	for _, job := range allJobs {
 		snippetText := fmt.Sprintf("ID: %s\nTitle: %s\nCompany: %s\nLocation: %s\nDescription: %s\n",
-			job.JobID, job.Title, job.Company, job.Location, truncateTextString(job.Description, maxJobDescriptionLength))
+			job.JobID, job.Title, job.Company, job.Location, truncateTextString(job.Description, maxDescLen))
 
 		itemTokens := calculateExactSubwordTokens(snippetText)
 
 		tokenBudgetExceeded := len(currentBatch) > 0 && currentTokens+itemTokens > targetTokenBudget
-		jobCountExceeded := len(currentBatch) >= maxJobsPerBatch
+		jobCountExceeded := len(currentBatch) >= maxBatchJobs
 		if tokenBudgetExceeded || jobCountExceeded {
 			resultBatches = append(resultBatches, currentBatch)
 			currentBatch = []JobSnippetData{}
@@ -1016,6 +1118,13 @@ func (s *NvidiaNimService) evaluateJobBatchWithBackoff(
 
 	utils.LogRawAIResponse(fmt.Sprintf("Worker-%d", workerID), s.ModelName, promptText, rawText, 0, false)
 
+	jobSnippetMap := make(map[string]JobSnippetData, len(batch))
+	for _, jobItem := range batch {
+		jobSnippetMap[jobItem.JobID] = jobItem
+	}
+	fxService := NewCurrencyService(s.DB, "")
+	fxRates := fxService.GetRates(ctx)
+
 	for _, res := range batchResult.Results {
 		if res.JobID == "" || res.UserID == "" || !isValidUUIDString(res.JobID) || !isValidUUIDString(res.UserID) {
 			continue
@@ -1031,14 +1140,29 @@ func (s *NvidiaNimService) evaluateJobBatchWithBackoff(
 
 		if matchedProfile != nil {
 			applyExperienceAndLocationCaps(&res, matchedProfile)
+			if jobItem, exists := jobSnippetMap[res.JobID]; exists {
+				ApplyDealbreakerRules(&res, matchedProfile, &jobItem)
+			}
 		}
 
-		isMatch := res.MatchScore >= matchScoreMinThreshold
-		upsertErr := upsertUserJobMatchRecord(ctx, s.DB, res.UserID, res.JobID, res.MatchScore, res.MatchReasoning, isMatch, s.ModelName)
+		effectiveThreshold := s.effectiveConfig().MatchMinThreshold
+		if matchedProfile != nil {
+			effectiveThreshold = ResolveEffectiveMatchCutoff(matchedProfile.MatchingStrictness, matchedProfile.MinMatchScoreCutoff, effectiveThreshold)
+		}
+		isMatch := res.MatchScore >= effectiveThreshold && (res.IsMatched || res.MatchScore >= effectiveThreshold)
+		if matchedProfile != nil && (len(matchedProfile.ExcludedKeywords) > 0 || len(matchedProfile.ExcludedCompanies) > 0) && res.MatchScore <= 10 && !res.IsMatched {
+			isMatch = false
+		}
+		upsertErr := upsertUserJobMatchRecord(ctx, s.DB, res.UserID, res.JobID, res.MatchScore, res.MatchReasoning, isMatch, s.ModelName, res.NotificationCriteriaMet)
 		if upsertErr != nil {
 			log.Printf("[Worker-%d] Upsert error for user %s job %s: %v", workerID, res.UserID, res.JobID, upsertErr)
 		}
-		_ = updateJobExtractedMetadata(
+		var inferredYoEPtr *int
+		if res.InferredRequiredYoE >= 0 {
+			yoeVal := res.InferredRequiredYoE
+			inferredYoEPtr = &yoeVal
+		}
+		_ = updateJobExtractedMetadataWithRates(
 			ctx,
 			s.DB,
 			res.JobID,
@@ -1049,6 +1173,8 @@ func (s *NvidiaNimService) evaluateJobBatchWithBackoff(
 			res.SalaryCurrency,
 			res.SalaryPeriod,
 			res.EmploymentType,
+			inferredYoEPtr,
+			fxRates,
 		)
 		if matchedProfile != nil {
 			notifyUserOnHighMatch(ctx, s.DB, s.FCMService, matchedProfile, res.JobID, res.MatchScore, res.MatchReasoning, res.NotificationCriteriaMet)
@@ -1082,15 +1208,16 @@ func (s *NvidiaNimService) callBatchEvaluationAPI(
 			Content: userContent,
 		},
 	}
+	cfg := s.effectiveConfig()
 	payload := nvidiaRequest{
 		Model:       s.ModelName,
 		Messages:    messages,
 		Temperature: 1.0,
 		TopP:        0.95,
-		MaxTokens:   maxOutputTokensPerBatch,
+		MaxTokens:   cfg.MaxOutputTokens,
 		Stream:      true,
 		ChatTemplateKwargs: &nvidiaChatTemplateKwargs{
-			ThinkingMode: "disabled",
+			ThinkingMode: cfg.ThinkingMode,
 		},
 	}
 
@@ -1336,7 +1463,7 @@ SCHEMA FORMAT:
       "salary_max": <integer or null>,
       "salary_currency": <"USD"|"INR"|"EUR"|"GBP"|"CAD"|"SGD"|null>,
       "salary_period": <"yearly"|"monthly"|"hourly"|"weekly"|"stipend"|null>,
-      "employment_type": <"full_time"|"intern"|"intern_ppo"|"contract"|"freelance"|null>
+      "employment_type": <"full_time"|"intern"|"intern_ppo"|"contract"|"part_time"|"freelance"|null>
     }
   ]
 }
@@ -1421,8 +1548,16 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
        - If only intern in job and no PPO: set employment_type to "intern" and only show intern salary.
      * "full_time": Permanent full-time position.
      * "contract": Contractor, fixed-term, or C2C position.
+     * "part_time": Part-time engagement with reduced weekly hours.
      * "freelance": Freelance or project-based engagement.
-     * If unspecified, default to "full_time" unless title indicates internship or contract.`, expectedResultCount, currentTimeText)
+     * If unspecified, default to "full_time" unless title indicates internship, part-time, or contract.
+
+8. CUSTOM MATCHING PROMPT, FX COMPENSATION CONVERSION & DEALBREAKERS:
+   - Each candidate may define "Custom Matching Prompt", "Target Seniorities", "Target Employment Types", "Excluded Keywords/Companies", "Minimum Compensation Target", and optional "AI Feedback Calibration Stats".
+   - Custom Matching Prompt directly governs "match_score", "is_matched", and "match_reasoning" (unlike "Notification Criteria", which stays strictly isolated to "notification_criteria_met").
+   - Use the supplied Reference FX Rates to convert salaries across currencies and periods (e.g. monthly, hourly, LPA, annual) into comparable annual amounts when comparing against Candidate Minimum Compensation Target.
+   - If a job violates Excluded Keywords or Excluded Companies (dealbreakers), cap "match_score" at <= 10 and set "is_matched" to false.
+   - Gently incorporate Feedback Calibration preferences when scoring ambiguous borderline roles without overriding explicit skill, experience, or hard location rules.`, expectedResultCount, currentTimeText)
 }
 
 /*
@@ -1514,14 +1649,42 @@ func buildBatchMatchUserContent(userProfiles []UserProfileData, jobsBatch []JobS
 		if preferredRolesString == "" || preferredRolesString == "All Roles" {
 			preferredRolesString = "All Roles (Feed allows exploring all roles; notifications strictly require alignment with candidate core discipline/skills)"
 		}
-		fmt.Fprintf(&builder, "User ID: %s\nCandidate Country: %s\nCandidate YoE: %s\nPreferred Locations: %s\nWork Model Preference: %s\nPreferred Roles: %s\n%sProfile & Resume Context:\n%s\n\n",
-			profile.UserID, candidateCountry, candidateYoEString, strings.Join(profile.PreferredLocations, ", "), profile.WorkModel, preferredRolesString, criteriaLine, combinedProfileText)
+		var customMatchingBlock strings.Builder
+		if strings.TrimSpace(profile.MatchingStrictness) != "" || profile.MinMatchScoreCutoff > 0 {
+			effectiveCutoff := ResolveEffectiveMatchCutoff(profile.MatchingStrictness, profile.MinMatchScoreCutoff, matchScoreMinThreshold)
+			fmt.Fprintf(&customMatchingBlock, "Matching Strictness: %s (Minimum Match Score Cutoff: %d%%)\n", profile.MatchingStrictness, effectiveCutoff)
+		}
+		if len(profile.TargetSeniorities) > 0 {
+			fmt.Fprintf(&customMatchingBlock, "Target Seniorities: %s\n", strings.Join(profile.TargetSeniorities, ", "))
+		}
+		if len(profile.TargetEmploymentTypes) > 0 {
+			fmt.Fprintf(&customMatchingBlock, "Target Employment Types: %s\n", strings.Join(profile.TargetEmploymentTypes, ", "))
+		}
+		if len(profile.ExcludedKeywords) > 0 {
+			fmt.Fprintf(&customMatchingBlock, "Excluded Keywords (Dealbreakers): %s\n", strings.Join(profile.ExcludedKeywords, ", "))
+		}
+		if len(profile.ExcludedCompanies) > 0 {
+			fmt.Fprintf(&customMatchingBlock, "Excluded Companies (Dealbreakers): %s\n", strings.Join(profile.ExcludedCompanies, ", "))
+		}
+		if strings.TrimSpace(profile.CustomMatchingPrompt) != "" {
+			fmt.Fprintf(&customMatchingBlock, "Custom Matching Prompt (Candidate Scoring Instructions):\n%s\n", strings.TrimSpace(profile.CustomMatchingPrompt))
+		}
+		if strings.TrimSpace(profile.FXPromptText) != "" {
+			fmt.Fprintf(&customMatchingBlock, "%s\n", strings.TrimSpace(profile.FXPromptText))
+		}
+		if profile.UseFeedbackCalibration && strings.TrimSpace(profile.CalibrationPromptText) != "" {
+			fmt.Fprintf(&customMatchingBlock, "AI Feedback Calibration Stats (Apply gently to future scoring):\n%s\n", strings.TrimSpace(profile.CalibrationPromptText))
+		}
+
+		fmt.Fprintf(&builder, "User ID: %s\nCandidate Country: %s\nCandidate YoE: %s\nPreferred Locations: %s\nWork Model Preference: %s\nPreferred Roles: %s\n%s%sProfile & Resume Context:\n%s\n\n",
+			profile.UserID, candidateCountry, candidateYoEString, strings.Join(profile.PreferredLocations, ", "), profile.WorkModel, preferredRolesString, customMatchingBlock.String(), criteriaLine, combinedProfileText)
 	}
 
 	builder.WriteString("### JOB LISTINGS TO EVALUATE\n")
+	maxDescLen := LoadNvidiaNimConfigFromEnv().MaxDescLength
 	for _, job := range jobsBatch {
 		fmt.Fprintf(&builder, "---\nID: %s\nTitle: %s\nCompany: %s\nLocation: %s\nDescription:\n%s\n\n",
-			job.JobID, job.Title, job.Company, job.Location, truncateTextString(job.Description, maxJobDescriptionLength))
+			job.JobID, job.Title, job.Company, job.Location, truncateTextString(job.Description, maxDescLen))
 	}
 
 	fmt.Fprintf(&builder, "NOW OUTPUT THE JSON. Exactly %d entries. No other text. Start with '{' and end with '}'.\n", expectedResultCount)
@@ -1572,8 +1735,12 @@ func scanCandidateProfileRecord(rowScanner interface{ Scan(dest ...any) error })
 		educationJSON       []byte
 		achievementsJSON    []byte
 		certificationsJSON  []byte
-		researchPatentsJSON []byte
-		openSourceJSON      []byte
+		researchPatentsJSON     []byte
+		openSourceJSON          []byte
+		targetSenioritiesJSON   []byte
+		targetEmpTypesJSON      []byte
+		excludedKeywordsJSON    []byte
+		excludedCompaniesJSON   []byte
 	)
 
 	scanErr := rowScanner.Scan(
@@ -1600,9 +1767,33 @@ func scanCandidateProfileRecord(rowScanner interface{ Scan(dest ...any) error })
 		&researchPatentsJSON,
 		&openSourceJSON,
 		&item.FCMToken,
+		&item.CustomMatchingPrompt,
+		&item.MatchingStrictness,
+		&item.MinMatchScoreCutoff,
+		&targetSenioritiesJSON,
+		&targetEmpTypesJSON,
+		&excludedKeywordsJSON,
+		&excludedCompaniesJSON,
+		&item.MinSalary,
+		&item.Currency,
+		&item.PreferredSalaryPeriod,
+		&item.UseFeedbackCalibration,
 	)
 	if scanErr != nil {
 		return nil, scanErr
+	}
+
+	if len(targetSenioritiesJSON) > 0 {
+		_ = json.Unmarshal(targetSenioritiesJSON, &item.TargetSeniorities)
+	}
+	if len(targetEmpTypesJSON) > 0 {
+		_ = json.Unmarshal(targetEmpTypesJSON, &item.TargetEmploymentTypes)
+	}
+	if len(excludedKeywordsJSON) > 0 {
+		_ = json.Unmarshal(excludedKeywordsJSON, &item.ExcludedKeywords)
+	}
+	if len(excludedCompaniesJSON) > 0 {
+		_ = json.Unmarshal(excludedCompaniesJSON, &item.ExcludedCompanies)
 	}
 
 	var workModels []string
@@ -1815,7 +2006,18 @@ func fetchAllActiveUserProfiles(ctx context.Context, databasePool *pgxpool.Pool)
 			COALESCE(CASE WHEN jsonb_array_length(COALESCE(up.certifications, '[]'::jsonb)) > 0 THEN up.certifications ELSE u.parsed_experience->'certifications' END, '[]'::jsonb),
 			COALESCE(CASE WHEN jsonb_array_length(COALESCE(up.research_patents, '[]'::jsonb)) > 0 THEN up.research_patents ELSE u.parsed_experience->'research_patents' END, '[]'::jsonb),
 			COALESCE(CASE WHEN jsonb_array_length(COALESCE(up.open_source_contributions, '[]'::jsonb)) > 0 THEN up.open_source_contributions ELSE u.parsed_experience->'open_source_contributions' END, '[]'::jsonb),
-			COALESCE(u.fcm_token, '')
+			COALESCE(u.fcm_token, ''),
+			COALESCE(up.custom_matching_prompt, ''),
+			COALESCE(up.matching_strictness, 'balanced'),
+			COALESCE(up.min_match_score_cutoff, 35),
+			COALESCE(up.target_seniorities, '[]'::jsonb),
+			COALESCE(up.target_employment_types, '[]'::jsonb),
+			COALESCE(up.excluded_keywords, '[]'::jsonb),
+			COALESCE(up.excluded_companies, '[]'::jsonb),
+			COALESCE(up.min_salary, 0),
+			COALESCE(up.currency, 'USD'),
+			COALESCE(up.preferred_salary_period, 'yearly'),
+			COALESCE(up.use_feedback_calibration, true)
 		FROM users u
 		LEFT JOIN user_preferences up ON u.id = up.user_id
 		WHERE u.ai_matching_enabled = true;
@@ -1826,10 +2028,13 @@ func fetchAllActiveUserProfiles(ctx context.Context, databasePool *pgxpool.Pool)
 	}
 	defer rows.Close()
 
+	fxService := NewCurrencyService(databasePool, "")
+	calibService := NewMatchCalibrationService(databasePool)
 	var profiles []UserProfileData
 	for rows.Next() {
 		profile, scanErr := scanCandidateProfileRecord(rows)
 		if scanErr == nil && profile != nil {
+			enrichCandidateMatchingContext(ctx, profile, fxService, calibService)
 			profiles = append(profiles, *profile)
 		}
 	}
@@ -1864,13 +2069,43 @@ func fetchSingleUserProfileByID(ctx context.Context, databasePool *pgxpool.Pool,
 			COALESCE(CASE WHEN jsonb_array_length(COALESCE(up.certifications, '[]'::jsonb)) > 0 THEN up.certifications ELSE u.parsed_experience->'certifications' END, '[]'::jsonb),
 			COALESCE(CASE WHEN jsonb_array_length(COALESCE(up.research_patents, '[]'::jsonb)) > 0 THEN up.research_patents ELSE u.parsed_experience->'research_patents' END, '[]'::jsonb),
 			COALESCE(CASE WHEN jsonb_array_length(COALESCE(up.open_source_contributions, '[]'::jsonb)) > 0 THEN up.open_source_contributions ELSE u.parsed_experience->'open_source_contributions' END, '[]'::jsonb),
-			COALESCE(u.fcm_token, '')
+			COALESCE(u.fcm_token, ''),
+			COALESCE(up.custom_matching_prompt, ''),
+			COALESCE(up.matching_strictness, 'balanced'),
+			COALESCE(up.min_match_score_cutoff, 35),
+			COALESCE(up.target_seniorities, '[]'::jsonb),
+			COALESCE(up.target_employment_types, '[]'::jsonb),
+			COALESCE(up.excluded_keywords, '[]'::jsonb),
+			COALESCE(up.excluded_companies, '[]'::jsonb),
+			COALESCE(up.min_salary, 0),
+			COALESCE(up.currency, 'USD'),
+			COALESCE(up.preferred_salary_period, 'yearly'),
+			COALESCE(up.use_feedback_calibration, true)
 		FROM users u
 		LEFT JOIN user_preferences up ON u.id = up.user_id
 		WHERE u.id = $1;
 	`
 	row := databasePool.QueryRow(ctx, sqlQuery, targetUserID)
-	return scanCandidateProfileRecord(row)
+	profile, err := scanCandidateProfileRecord(row)
+	if err != nil || profile == nil {
+		return profile, err
+	}
+	fxService := NewCurrencyService(databasePool, "")
+	calibService := NewMatchCalibrationService(databasePool)
+	enrichCandidateMatchingContext(ctx, profile, fxService, calibService)
+	return profile, nil
+}
+
+func enrichCandidateMatchingContext(ctx context.Context, profile *UserProfileData, fxService *CurrencyService, calibService *MatchCalibrationService) {
+	if profile == nil {
+		return
+	}
+	if fxService != nil {
+		profile.FXPromptText = fxService.FormatFXSummaryForPrompt(ctx, profile.MinSalary, profile.Currency, profile.PreferredSalaryPeriod)
+	}
+	if profile.UseFeedbackCalibration && calibService != nil {
+		profile.CalibrationPromptText = FormatCalibrationForPrompt(calibService.ComputeUserCalibrationSummary(ctx, profile.UserID))
+	}
 }
 
 // IsScraperRunActive checks whether a scraper run is currently in progress within the last two hours.
@@ -1973,21 +2208,125 @@ func markJobsAsEvaluatedInDatabase(ctx context.Context, databasePool *pgxpool.Po
 	return errExec
 }
 
-func upsertUserJobMatchRecord(ctx context.Context, databasePool *pgxpool.Pool, userID, jobID string, score int, reasoning string, isMatch bool, modelName string) error {
+func upsertUserJobMatchRecord(ctx context.Context, databasePool *pgxpool.Pool, userID, jobID string, score int, reasoning string, isMatch bool, modelName string, notificationCriteriaMet bool) error {
 	if databasePool == nil {
 		return nil
 	}
 	sqlQuery := `
-		INSERT INTO user_job_matches (user_id, job_id, match_score, match_reasoning, is_ai_matched, ai_model, evaluated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NOW())
+		INSERT INTO user_job_matches (user_id, job_id, match_score, match_reasoning, is_ai_matched, ai_model, notification_criteria_met, evaluated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
 		ON CONFLICT (user_id, job_id) DO UPDATE SET
 			match_score = EXCLUDED.match_score,
 			match_reasoning = EXCLUDED.match_reasoning,
 			is_ai_matched = EXCLUDED.is_ai_matched,
 			ai_model = EXCLUDED.ai_model,
+			notification_criteria_met = EXCLUDED.notification_criteria_met,
 			evaluated_at = NOW();
 	`
-	_, errExec := databasePool.Exec(ctx, sqlQuery, userID, jobID, score, reasoning, isMatch, modelName)
+	_, errExec := databasePool.Exec(ctx, sqlQuery, userID, jobID, score, reasoning, isMatch, modelName, notificationCriteriaMet)
+	return errExec
+}
+
+func updateJobExtractedMetadataWithRates(
+	ctx context.Context,
+	databasePool *pgxpool.Pool,
+	jobID string,
+	standardizedLocation string,
+	workModel string,
+	salaryMin *int,
+	salaryMax *int,
+	salaryCurrency *string,
+	salaryPeriod *string,
+	employmentType *string,
+	inferredRequiredYoE *int,
+	fxRates map[string]float64,
+) error {
+	if databasePool == nil || jobID == "" {
+		return nil
+	}
+	cleanLocation := strings.TrimSpace(standardizedLocation)
+	cleanWorkModel := strings.TrimSpace(strings.ToLower(workModel))
+	isRemote := strings.Contains(cleanWorkModel, "remote") || strings.Contains(strings.ToLower(cleanLocation), "remote")
+
+	var cleanWorkModelPtr *string
+	if cleanWorkModel != "" {
+		cleanWorkModelPtr = &cleanWorkModel
+	}
+
+	var cleanCurrency *string
+	effectiveCurrency := "USD"
+	if salaryCurrency != nil && strings.TrimSpace(*salaryCurrency) != "" {
+		trimmed := strings.ToUpper(strings.TrimSpace(*salaryCurrency))
+		cleanCurrency = &trimmed
+		effectiveCurrency = trimmed
+	}
+
+	var cleanPeriod *string
+	effectivePeriod := "yearly"
+	if salaryPeriod != nil && strings.TrimSpace(*salaryPeriod) != "" {
+		trimmed := strings.ToLower(strings.TrimSpace(*salaryPeriod))
+		cleanPeriod = &trimmed
+		effectivePeriod = trimmed
+	}
+
+	var cleanEmploymentType *string
+	if employmentType != nil && strings.TrimSpace(*employmentType) != "" {
+		trimmed := strings.ToLower(strings.TrimSpace(*employmentType))
+		cleanEmploymentType = &trimmed
+	}
+
+	var cleanMinSalary *int
+	var cleanMinUSD *int
+	if salaryMin != nil && *salaryMin > 0 {
+		cleanMinSalary = salaryMin
+		usdVal := NormalizeAnnualSalaryToUSD(*salaryMin, effectiveCurrency, effectivePeriod, fxRates)
+		if usdVal > 0 {
+			cleanMinUSD = &usdVal
+		}
+	}
+
+	var cleanMaxSalary *int
+	var cleanMaxUSD *int
+	if salaryMax != nil && *salaryMax > 0 {
+		cleanMaxSalary = salaryMax
+		usdVal := NormalizeAnnualSalaryToUSD(*salaryMax, effectiveCurrency, effectivePeriod, fxRates)
+		if usdVal > 0 {
+			cleanMaxUSD = &usdVal
+		}
+	}
+
+	sqlQuery := `
+		UPDATE jobs
+		SET location = CASE WHEN $1 <> '' THEN $1 ELSE location END,
+		    is_remote = CASE WHEN $2 THEN true ELSE is_remote END,
+		    salary_min = CASE WHEN $3::integer IS NOT NULL THEN $3 ELSE salary_min END,
+		    salary_max = CASE WHEN $4::integer IS NOT NULL THEN $4 ELSE salary_max END,
+		    currency = CASE WHEN $5::text IS NOT NULL THEN $5 ELSE currency END,
+		    salary_period = CASE WHEN $6::text IS NOT NULL THEN $6 ELSE salary_period END,
+		    employment_type = CASE WHEN $7::text IS NOT NULL THEN $7 ELSE employment_type END,
+		    job_type = CASE WHEN $7::text IS NOT NULL THEN $7 ELSE job_type END,
+		    work_model = CASE WHEN $8::text IS NOT NULL THEN $8 ELSE work_model END,
+		    inferred_required_yoe = CASE WHEN $9::integer IS NOT NULL THEN $9 ELSE inferred_required_yoe END,
+		    salary_min_usd = CASE WHEN $10::integer IS NOT NULL THEN $10 ELSE salary_min_usd END,
+		    salary_max_usd = CASE WHEN $11::integer IS NOT NULL THEN $11 ELSE salary_max_usd END
+		WHERE id = $12;
+	`
+	_, errExec := databasePool.Exec(
+		ctx,
+		sqlQuery,
+		cleanLocation,
+		isRemote,
+		cleanMinSalary,
+		cleanMaxSalary,
+		cleanCurrency,
+		cleanPeriod,
+		cleanEmploymentType,
+		cleanWorkModelPtr,
+		inferredRequiredYoE,
+		cleanMinUSD,
+		cleanMaxUSD,
+		jobID,
+	)
 	return errExec
 }
 
@@ -2003,55 +2342,7 @@ func updateJobExtractedMetadata(
 	salaryPeriod *string,
 	employmentType *string,
 ) error {
-	if databasePool == nil || jobID == "" {
-		return nil
-	}
-	cleanLocation := strings.TrimSpace(standardizedLocation)
-	cleanWorkModel := strings.TrimSpace(strings.ToLower(workModel))
-	isRemote := strings.Contains(cleanWorkModel, "remote") || strings.Contains(strings.ToLower(cleanLocation), "remote")
-
-	var cleanCurrency *string
-	if salaryCurrency != nil && strings.TrimSpace(*salaryCurrency) != "" {
-		trimmed := strings.ToUpper(strings.TrimSpace(*salaryCurrency))
-		cleanCurrency = &trimmed
-	}
-
-	var cleanPeriod *string
-	if salaryPeriod != nil && strings.TrimSpace(*salaryPeriod) != "" {
-		trimmed := strings.ToLower(strings.TrimSpace(*salaryPeriod))
-		cleanPeriod = &trimmed
-	}
-
-	var cleanEmploymentType *string
-	if employmentType != nil && strings.TrimSpace(*employmentType) != "" {
-		trimmed := strings.ToLower(strings.TrimSpace(*employmentType))
-		cleanEmploymentType = &trimmed
-	}
-
-	var cleanMinSalary *int
-	if salaryMin != nil && *salaryMin > 0 {
-		cleanMinSalary = salaryMin
-	}
-
-	var cleanMaxSalary *int
-	if salaryMax != nil && *salaryMax > 0 {
-		cleanMaxSalary = salaryMax
-	}
-
-	sqlQuery := `
-		UPDATE jobs
-		SET location = CASE WHEN $1 <> '' THEN $1 ELSE location END,
-		    is_remote = CASE WHEN $2 THEN true ELSE is_remote END,
-		    salary_min = CASE WHEN $3::integer IS NOT NULL THEN $3 ELSE salary_min END,
-		    salary_max = CASE WHEN $4::integer IS NOT NULL THEN $4 ELSE salary_max END,
-		    currency = CASE WHEN $5::text IS NOT NULL THEN $5 ELSE currency END,
-		    salary_period = CASE WHEN $6::text IS NOT NULL THEN $6 ELSE salary_period END,
-		    employment_type = CASE WHEN $7::text IS NOT NULL THEN $7 ELSE employment_type END,
-		    job_type = CASE WHEN $7::text IS NOT NULL THEN $7 ELSE job_type END
-		WHERE id = $8;
-	`
-	_, errExec := databasePool.Exec(ctx, sqlQuery, cleanLocation, isRemote, cleanMinSalary, cleanMaxSalary, cleanCurrency, cleanPeriod, cleanEmploymentType, jobID)
-	return errExec
+	return updateJobExtractedMetadataWithRates(ctx, databasePool, jobID, standardizedLocation, workModel, salaryMin, salaryMax, salaryCurrency, salaryPeriod, employmentType, nil, defaultFallbackFXRates())
 }
 
 func updateJobStandardizedLocationAndWorkModel(ctx context.Context, databasePool *pgxpool.Pool, jobID string, standardizedLocation string, workModel string) error {
@@ -2501,6 +2792,61 @@ func applyExperienceAndLocationCaps(result *BatchMatchResultItem, profile *UserP
 				result.MatchReasoning = fmt.Sprintf("[Stretch Role Cap] Job requires %d+ YoE, candidate has %d YoE. Tech fit scored %d%%. %s",
 					jobMinimumYears, candidateYears, result.MatchScore, result.MatchReasoning)
 			}
+		}
+	}
+}
+
+/*
+ResolveEffectiveMatchCutoff computes the effective minimum match score threshold from strictness preset, explicit cutoff, and fallback threshold.
+*/
+func ResolveEffectiveMatchCutoff(strictness string, configuredCutoff int, fallbackThreshold int) int {
+	if configuredCutoff > 0 && configuredCutoff <= 100 {
+		return configuredCutoff
+	}
+	switch strings.ToLower(strings.TrimSpace(strictness)) {
+	case "broad":
+		return 25
+	case "strict":
+		return 50
+	case "balanced":
+		return 35
+	}
+	if fallbackThreshold > 0 {
+		return fallbackThreshold
+	}
+	return 35
+}
+
+/*
+ApplyDealbreakerRules deterministically caps score and disables match status when excluded companies or keywords match a job listing.
+*/
+func ApplyDealbreakerRules(result *BatchMatchResultItem, profile *UserProfileData, job *JobSnippetData) {
+	if result == nil || profile == nil || job == nil {
+		return
+	}
+	companyLower := strings.ToLower(strings.TrimSpace(job.Company))
+	for _, excludedCompany := range profile.ExcludedCompanies {
+		needle := strings.ToLower(strings.TrimSpace(excludedCompany))
+		if needle != "" && strings.Contains(companyLower, needle) {
+			if result.MatchScore > 10 {
+				result.MatchScore = 10
+			}
+			result.IsMatched = false
+			result.MatchReasoning = fmt.Sprintf("[Dealbreaker Excluded Company: %s] %s", excludedCompany, result.MatchReasoning)
+			return
+		}
+	}
+
+	haystackLower := strings.ToLower(job.Title + " " + job.Description)
+	for _, excludedKeyword := range profile.ExcludedKeywords {
+		needle := strings.ToLower(strings.TrimSpace(excludedKeyword))
+		if needle != "" && strings.Contains(haystackLower, needle) {
+			if result.MatchScore > 10 {
+				result.MatchScore = 10
+			}
+			result.IsMatched = false
+			result.MatchReasoning = fmt.Sprintf("[Dealbreaker Excluded Keyword: %s] %s", excludedKeyword, result.MatchReasoning)
+			return
 		}
 	}
 }

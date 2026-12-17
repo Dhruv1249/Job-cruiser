@@ -364,12 +364,22 @@ class _ProfilePageState extends State<ProfilePage> {
     setState(() => _isSyncingToOverleaf = false);
 
     if (result != null && result["ok"] == true) {
+      final direction = result["direction"]?.toString() ?? "pushed";
+      if (direction == "pulled") {
+        await _loadUserProfile();
+      }
+      if (!mounted) return;
       setState(() {
-        _lastSyncedAt = DateTime.now().toUtc().toIso8601String();
+        _lastSyncedAt = result["last_synced_at"]?.toString() ?? DateTime.now().toUtc().toIso8601String();
       });
+      final message = direction == "pulled"
+          ? "Pulled updated profile & Quick Fill answers from Open-Overleaf!"
+          : direction == "in_sync"
+              ? "Profile & Quick Fill are already in sync with Open-Overleaf."
+              : "Profile & Quick Fill files synced to Open-Overleaf!";
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Candidate profile files (profile.json, PROFILE.md, profile_vars.tex) synced to Open-Overleaf!"),
+        SnackBar(
+          content: Text(message),
           backgroundColor: AppColors.successGreen,
         ),
       );
@@ -716,10 +726,22 @@ class _ProfilePageState extends State<ProfilePage> {
         : "Any Work Model";
 
     final num minSalary = _preferencesData?["min_salary"] as num? ?? 0;
-    final String currency = _preferencesData?["currency"] as String? ?? "USD";
+    final String currency = (_preferencesData?["currency"] as String? ?? "USD").toUpperCase();
+    final String salaryPeriod = _preferencesData?["preferred_salary_period"]?.toString() ?? "yearly";
     final salaryText = minSalary > 0
-        ? (currency == "INR" ? "₹${(minSalary / 100000).toInt()} LPA+" : "\$${(minSalary / 1000).toInt()}k+")
+        ? "$minSalary $currency / $salaryPeriod+"
         : "Any Salary Target";
+
+    final bool aiEnabled = _preferencesData?["ai_matching_enabled"] as bool? ?? false;
+    final String customPrompt = _preferencesData?["custom_matching_prompt"]?.toString().trim() ?? "";
+    final String strictness = _preferencesData?["matching_strictness"]?.toString() ?? "balanced";
+    final int minCutoff = (_preferencesData?["min_match_score_cutoff"] as num?)?.toInt() ?? 35;
+    final rawEmpTypes = (_preferencesData?["target_employment_types"] as List<dynamic>? ?? [])
+        .map((e) => e.toString())
+        .toList();
+    final empTypesText = rawEmpTypes.isNotEmpty ? rawEmpTypes.join(", ") : "All Types";
+    final dealbreakersCount = ((_preferencesData?["excluded_keywords"] as List? ?? []).length +
+        (_preferencesData?["excluded_companies"] as List? ?? []).length);
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -761,7 +783,13 @@ class _ProfilePageState extends State<ProfilePage> {
             ],
           ),
           const SizedBox(height: 16),
+          _buildPrefRowItem("AI Matcher", "${aiEnabled ? "Active" : "Paused"} ($strictness • $minCutoff%+ cutoff)"),
+          const Divider(height: 24, color: AppColors.outlineVariant),
+          _buildPrefRowItem("Custom Prompt", customPrompt.isEmpty ? "Not configured" : customPrompt),
+          const Divider(height: 24, color: AppColors.outlineVariant),
           _buildPrefRowItem("Target Roles", rolesText),
+          const Divider(height: 24, color: AppColors.outlineVariant),
+          _buildPrefRowItem("Employment Types", empTypesText),
           const Divider(height: 24, color: AppColors.outlineVariant),
           _buildPrefRowItem("Preferred Industries", industriesText),
           const Divider(height: 24, color: AppColors.outlineVariant),
@@ -770,6 +798,10 @@ class _ProfilePageState extends State<ProfilePage> {
           _buildPrefRowItem("Work Models", workModelsText),
           const Divider(height: 24, color: AppColors.outlineVariant),
           _buildPrefRowItem("Base Salary Target", salaryText),
+          if (dealbreakersCount > 0) ...[
+            const Divider(height: 24, color: AppColors.outlineVariant),
+            _buildPrefRowItem("Dealbreakers", "$dealbreakersCount active exclusion rule(s)"),
+          ],
         ],
       ),
     );

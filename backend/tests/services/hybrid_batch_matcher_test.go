@@ -200,3 +200,117 @@ func TestCalculateNvidiaJobBatchTokenBudgetSubtractsPromptOverhead(t *testing.T)
 		t.Fatalf("expected job token budget strictly below 100000 after prompt overhead subtraction, got %d", jobBudget)
 	}
 }
+
+/*
+TestLoadNvidiaNimConfigFromEnv verifies that all NVIDIA NIM runtime settings can be overridden via environment variables.
+*/
+func TestLoadNvidiaNimConfigFromEnv(t *testing.T) {
+	t.Setenv("NVIDIA_API_ENDPOINT", "https://custom-nim.example/v1/chat/completions")
+	t.Setenv("NVIDIA_MODEL", "custom/model-v1")
+	t.Setenv("NVIDIA_BATCH_TOKEN_BUDGET", "120000")
+	t.Setenv("NVIDIA_MAX_OUTPUT_TOKENS", "32000")
+	t.Setenv("NVIDIA_MAX_JOBS_PER_BATCH", "150")
+	t.Setenv("NVIDIA_WORKER_CONCURRENCY", "4")
+	t.Setenv("NVIDIA_RATE_LIMIT_RPM", "20")
+	t.Setenv("NVIDIA_MAX_DESC_LENGTH", "6000")
+	t.Setenv("NVIDIA_TICKER_INTERVAL_SECONDS", "300")
+	t.Setenv("NVIDIA_MATCH_MIN_THRESHOLD", "40")
+	t.Setenv("NVIDIA_HTTP_TIMEOUT_SECONDS", "180")
+	t.Setenv("NVIDIA_THINKING_MODE", "enabled")
+
+	cfg := services.LoadNvidiaNimConfigFromEnv()
+	if cfg.Endpoint != "https://custom-nim.example/v1/chat/completions" || cfg.ModelName != "custom/model-v1" {
+		t.Fatalf("unexpected endpoint or model: %+v", cfg)
+	}
+	if cfg.BatchTokenBudget != 120000 || cfg.MaxOutputTokens != 32000 || cfg.MaxJobsPerBatch != 150 {
+		t.Fatalf("unexpected token/batch config: %+v", cfg)
+	}
+	if cfg.WorkerConcurrency != 4 || cfg.RateLimitRPM != 20 || cfg.MaxDescLength != 6000 {
+		t.Fatalf("unexpected concurrency/rate/desc config: %+v", cfg)
+	}
+	if cfg.TickerIntervalSeconds != 300 || cfg.MatchMinThreshold != 40 || cfg.HTTPTimeoutSeconds != 180 || cfg.ThinkingMode != "enabled" {
+		t.Fatalf("unexpected scheduler/threshold/thinking config: %+v", cfg)
+	}
+}
+
+/*
+TestBuildBatchMatchUserContentIncludesCustomPromptFXAndCalibration verifies custom matching prompt, dealbreakers, FX rates, and optional calibration stats are rendered into the AI prompt.
+*/
+func TestBuildBatchMatchUserContentIncludesCustomPromptFXAndCalibration(t *testing.T) {
+	profiles := []services.UserProfileData{
+		{
+			UserID:                 "user-custom-1",
+			ParsedBio:              "Systems backend engineer",
+			CustomMatchingPrompt:   "Prioritize distributed systems in Go; penalize legacy PHP roles",
+			MatchingStrictness:     "strict",
+			MinMatchScoreCutoff:    55,
+			TargetSeniorities:      []string{"entry", "mid"},
+			TargetEmploymentTypes:  []string{"full_time", "intern_ppo"},
+			ExcludedKeywords:       []string{"wordpress", "php"},
+			ExcludedCompanies:      []string{"LegacyAgency"},
+			MinSalary:              1500000,
+			Currency:               "INR",
+			PreferredSalaryPeriod:  "yearly",
+			UseFeedbackCalibration: true,
+			CalibrationPromptText:  "Historical Actions: Applied=5 (avg score 86.0%).",
+			FXPromptText:           "Reference FX Rates: 1 USD = 85.00 INR\nCandidate Minimum Compensation Target: 1500000 INR (yearly) [~17647 USD/year]",
+		},
+	}
+
+	rendered := services.BuildBatchMatchUserContentForTest(profiles, nil, 0)
+	if !strings.Contains(rendered, "Prioritize distributed systems in Go") {
+		t.Fatalf("expected custom matching prompt in rendered user content, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "wordpress, php") || !strings.Contains(rendered, "LegacyAgency") {
+		t.Fatalf("expected dealbreakers in rendered user content, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "1 USD = 85.00 INR") || !strings.Contains(rendered, "~17647 USD/year") {
+		t.Fatalf("expected FX rates and salary target in rendered user content, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Applied=5") {
+		t.Fatalf("expected calibration stats when UseFeedbackCalibration is true, got:\n%s", rendered)
+	}
+
+	profiles[0].UseFeedbackCalibration = false
+	renderedNoCalib := services.BuildBatchMatchUserContentForTest(profiles, nil, 0)
+	if strings.Contains(renderedNoCalib, "Applied=5") {
+		t.Fatalf("expected calibration stats omitted when UseFeedbackCalibration is false")
+	}
+}
+
+/*
+TestResolveEffectiveMatchCutoffAndDealbreakers verifies strictness cutoffs and hard exclusion caps.
+*/
+func TestResolveEffectiveMatchCutoffAndDealbreakers(t *testing.T) {
+	if got := services.ResolveEffectiveMatchCutoff("strict", 0, 30); got != 50 {
+		t.Fatalf("expected strict default cutoff 50, got %d", got)
+	}
+	if got := services.ResolveEffectiveMatchCutoff("balanced", 42, 30); got != 42 {
+		t.Fatalf("expected explicit cutoff 42, got %d", got)
+	}
+	if got := services.ResolveEffectiveMatchCutoff("broad", 0, 30); got != 25 {
+		t.Fatalf("expected broad default cutoff 25, got %d", got)
+	}
+
+	result := services.BatchMatchResultItem{
+		JobID:          "job-1",
+		UserID:         "user-1",
+		MatchScore:     88,
+		MatchReasoning: "Good stack overlap.",
+		IsMatched:      true,
+	}
+	job := services.JobSnippetData{
+		JobID:       "job-1",
+		Title:       "Senior WordPress Developer",
+		Company:     "Acme Digital",
+		Description: "Build themes in PHP",
+	}
+	profile := services.UserProfileData{
+		ExcludedKeywords: []string{"wordpress"},
+	}
+
+	services.ApplyDealbreakerRules(&result, &profile, &job)
+	if result.MatchScore > 10 || result.IsMatched {
+		t.Fatalf("expected dealbreaker keyword to cap score <= 10 and set IsMatched=false, got score=%d isMatched=%v", result.MatchScore, result.IsMatched)
+	}
+}

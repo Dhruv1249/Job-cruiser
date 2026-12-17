@@ -785,6 +785,12 @@ func (s *GeminiBatchMatchService) evaluateJobBatch(
 	log.Printf("[GeminiBatchMatchService] Answer received from model '%s' in %v (Response size: %d bytes). Successfully parsed %d job match results for %d candidate profile(s).",
 		modelName, time.Since(requestStart).Truncate(time.Millisecond), len(rawOutput), len(batchResult.Results), len(userProfiles))
 
+	jobSnippetMap := make(map[string]JobSnippetData, len(batch))
+	for _, jobItem := range batch {
+		jobSnippetMap[jobItem.JobID] = jobItem
+	}
+	fxRates := NewCurrencyService(s.DB, "").GetRates(ctx)
+
 	for _, resultItem := range batchResult.Results {
 		if resultItem.JobID == "" || resultItem.UserID == "" || !isValidUUIDString(resultItem.JobID) || !isValidUUIDString(resultItem.UserID) {
 			continue
@@ -800,14 +806,26 @@ func (s *GeminiBatchMatchService) evaluateJobBatch(
 
 		if matchedProfile != nil {
 			applyExperienceAndLocationCaps(&resultItem, matchedProfile)
+			if jobItem, exists := jobSnippetMap[resultItem.JobID]; exists {
+				ApplyDealbreakerRules(&resultItem, matchedProfile, &jobItem)
+			}
 		}
 
-		isMatch := resultItem.MatchScore >= matchScoreMinThreshold
-		upsertErr := upsertUserJobMatchRecord(ctx, s.DB, resultItem.UserID, resultItem.JobID, resultItem.MatchScore, resultItem.MatchReasoning, isMatch, modelName)
+		cutoff := matchScoreMinThreshold
+		if matchedProfile != nil {
+			cutoff = ResolveEffectiveMatchCutoff(matchedProfile.MatchingStrictness, matchedProfile.MinMatchScoreCutoff, matchScoreMinThreshold)
+		}
+		isMatch := resultItem.MatchScore >= cutoff && (resultItem.IsMatched || resultItem.MatchScore >= cutoff)
+		upsertErr := upsertUserJobMatchRecord(ctx, s.DB, resultItem.UserID, resultItem.JobID, resultItem.MatchScore, resultItem.MatchReasoning, isMatch, modelName, resultItem.NotificationCriteriaMet)
 		if upsertErr != nil {
 			log.Printf("[GeminiBatchMatchService] Upsert error for user %s job %s: %v", resultItem.UserID, resultItem.JobID, upsertErr)
 		}
-		_ = updateJobExtractedMetadata(
+		var inferredYoEPtr *int
+		if resultItem.InferredRequiredYoE >= 0 {
+			yoeVal := resultItem.InferredRequiredYoE
+			inferredYoEPtr = &yoeVal
+		}
+		_ = updateJobExtractedMetadataWithRates(
 			ctx,
 			s.DB,
 			resultItem.JobID,
@@ -818,6 +836,8 @@ func (s *GeminiBatchMatchService) evaluateJobBatch(
 			resultItem.SalaryCurrency,
 			resultItem.SalaryPeriod,
 			resultItem.EmploymentType,
+			inferredYoEPtr,
+			fxRates,
 		)
 		if matchedProfile != nil {
 			notifyUserOnHighMatch(ctx, s.DB, s.FCMService, matchedProfile, resultItem.JobID, resultItem.MatchScore, resultItem.MatchReasoning, resultItem.NotificationCriteriaMet)

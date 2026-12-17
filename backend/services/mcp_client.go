@@ -223,6 +223,74 @@ func (client *MCPClient) WriteProjectFile(ctx context.Context, projectName strin
 }
 
 /*
+MCPBatchFileItem represents a single file entry for atomic batch_write_files execution in open-overleaf.
+*/
+type MCPBatchFileItem struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+/*
+MCPFileCommit represents a Git commit metadata record returned by open-overleaf get_file_history.
+*/
+type MCPFileCommit struct {
+	SHA      string `json:"sha"`
+	ShortSHA string `json:"shortSha"`
+	Author   string `json:"author"`
+	Date     string `json:"date"`
+	Message  string `json:"message"`
+}
+
+/*
+BatchWriteFiles atomically writes multiple files inside an open-overleaf LaTeX project in a single commit.
+*/
+func (client *MCPClient) BatchWriteFiles(ctx context.Context, projectName string, files []MCPBatchFileItem, commitMessage string) error {
+	arguments := map[string]interface{}{
+		"projectName":   projectName,
+		"files":         files,
+		"commitMessage": commitMessage,
+	}
+
+	_, err := client.executeTool(ctx, "batch_write_files", arguments)
+	return err
+}
+
+/*
+GetFileHistory fetches Git commit history for a file inside an open-overleaf LaTeX project.
+*/
+func (client *MCPClient) GetFileHistory(ctx context.Context, projectName string, filePath string, perPage int) ([]MCPFileCommit, error) {
+	if perPage <= 0 {
+		perPage = 5
+	}
+	arguments := map[string]interface{}{
+		"projectName": projectName,
+		"filePath":    filePath,
+		"perPage":     perPage,
+	}
+
+	result, err := client.executeTool(ctx, "get_file_history", arguments)
+	if err != nil {
+		return nil, err
+	}
+
+	rawCommits, hasCommits := result["commits"]
+	if !hasCommits || rawCommits == nil {
+		return []MCPFileCommit{}, nil
+	}
+
+	encodedCommits, marshalErr := json.Marshal(rawCommits)
+	if marshalErr != nil {
+		return nil, fmt.Errorf("failed to marshal file commits: %w", marshalErr)
+	}
+
+	var commits []MCPFileCommit
+	if unmarshalErr := json.Unmarshal(encodedCommits, &commits); unmarshalErr != nil {
+		return nil, fmt.Errorf("failed to parse file commits: %w", unmarshalErr)
+	}
+	return commits, nil
+}
+
+/*
 GetUserProfile retrieves candidate profile experience bank or structured JSON from open-overleaf MCP.
 */
 func (client *MCPClient) GetUserProfile(ctx context.Context, projectName string, format string, section string) (map[string]interface{}, error) {

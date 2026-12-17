@@ -77,6 +77,15 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
   late String _applicationStatus;
   late String _source;
   late String _sortBy;
+  late Set<String> _selectedWorkModels;
+  late Set<String> _selectedEmploymentTypes;
+  late Set<String> _selectedSeniorities;
+  late double _salaryMinUSD;
+  late bool _salaryDisclosedOnly;
+  late int? _maxRequiredYoE;
+  late bool _easyApplyOnly;
+  late bool _tailoredOnly;
+  late bool _criteriaMetOnly;
   late TextEditingController _customTimeController;
 
   final List<int?> _recencyPresets = [null, 6, 12, 24, 48, 72, 168, 336];
@@ -95,6 +104,15 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     _applicationStatus = initial.applicationStatus;
     _source = initial.source;
     _sortBy = initial.sortBy;
+    _selectedWorkModels = Set<String>.from(initial.workModels);
+    _selectedEmploymentTypes = Set<String>.from(initial.employmentTypes);
+    _selectedSeniorities = Set<String>.from(initial.seniorities);
+    _salaryMinUSD = (initial.salaryMinUSD ?? 0).toDouble().clamp(0.0, 250000.0);
+    _salaryDisclosedOnly = initial.salaryDisclosedOnly;
+    _maxRequiredYoE = initial.maxRequiredYoE;
+    _easyApplyOnly = initial.easyApplyOnly;
+    _tailoredOnly = initial.tailoredOnly;
+    _criteriaMetOnly = initial.criteriaMetOnly;
 
     final isPreset = _recencyPresets.contains(_recencyHours);
     final initialText = (!isPreset && _recencyHours != null && _recencyHours! > 0)
@@ -120,6 +138,15 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       _applicationStatus = 'all';
       _source = 'all';
       _sortBy = 'score_desc';
+      _selectedWorkModels.clear();
+      _selectedEmploymentTypes.clear();
+      _selectedSeniorities.clear();
+      _salaryMinUSD = 0.0;
+      _salaryDisclosedOnly = false;
+      _maxRequiredYoE = null;
+      _easyApplyOnly = false;
+      _tailoredOnly = false;
+      _criteriaMetOnly = false;
       _customTimeController.clear();
     });
   }
@@ -153,6 +180,15 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       applicationStatus: _applicationStatus,
       source: _source,
       sortBy: _sortBy,
+      workModels: _selectedWorkModels.toList(),
+      employmentTypes: _selectedEmploymentTypes.toList(),
+      seniorities: _selectedSeniorities.toList(),
+      salaryMinUSD: () => _salaryMinUSD >= 5000 ? _salaryMinUSD.round() : null,
+      salaryDisclosedOnly: _salaryDisclosedOnly,
+      maxRequiredYoE: () => _maxRequiredYoE,
+      easyApplyOnly: _easyApplyOnly,
+      tailoredOnly: _tailoredOnly,
+      criteriaMetOnly: _criteriaMetOnly,
     );
 
     widget.onApply(updated);
@@ -188,9 +224,29 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
                 const SizedBox(height: 8),
                 _buildRecencySelector(),
                 const SizedBox(height: 20),
-                _buildSectionTitle('Work Model'),
+                _buildSectionTitle('Work Model (Legacy Quick Toggle)'),
                 const SizedBox(height: 8),
                 _buildWorkModelSelector(),
+                const SizedBox(height: 20),
+                _buildSectionTitle('Work Arrangements (Remote / Hybrid / On-site)'),
+                const SizedBox(height: 8),
+                _buildMultiWorkModelsSelector(),
+                const SizedBox(height: 20),
+                _buildSectionTitle('Employment Type'),
+                const SizedBox(height: 8),
+                _buildEmploymentTypesSelector(),
+                const SizedBox(height: 20),
+                _buildSectionTitle('Experience & Seniority'),
+                const SizedBox(height: 8),
+                _buildSenioritiesAndYoESelector(),
+                const SizedBox(height: 20),
+                _buildSectionTitle('Compensation (Annualized USD Equivalent)'),
+                const SizedBox(height: 8),
+                _buildCompensationFilterSelector(),
+                const SizedBox(height: 20),
+                _buildSectionTitle('ATS Quick Toggles'),
+                const SizedBox(height: 8),
+                _buildAtsQuickToggles(),
                 const SizedBox(height: 20),
                 _buildSectionTitle('Viewing Status'),
                 const SizedBox(height: 8),
@@ -261,7 +317,8 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       {'key': 'score_desc', 'label': 'Match Score (Highest First)', 'icon': Icons.bolt},
       {'key': 'date_desc', 'label': 'Date (Newest Scraped First)', 'icon': Icons.schedule},
       {'key': 'date_asc', 'label': 'Date (Oldest First)', 'icon': Icons.history},
-      {'key': 'salary_desc', 'label': 'Salary (Highest First)', 'icon': Icons.attach_money},
+      {'key': 'salary_desc', 'label': 'Salary (Highest USD Eq.)', 'icon': Icons.attach_money},
+      {'key': 'yoe_asc', 'label': 'Lowest Required YoE', 'icon': Icons.school_outlined},
     ];
 
     return Wrap(
@@ -621,6 +678,184 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
           },
         );
       }).toList(),
+    );
+  }
+
+  Widget _buildMultiWorkModelsSelector() {
+    final options = [
+      {'key': 'remote', 'label': 'Remote'},
+      {'key': 'hybrid', 'label': 'Hybrid'},
+      {'key': 'onsite', 'label': 'On-site'},
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: options.map((opt) {
+        final key = opt['key']!;
+        final selected = _selectedWorkModels.contains(key);
+        return FilterChip(
+          label: Text(opt['label']!, style: const TextStyle(fontSize: 12)),
+          selected: selected,
+          selectedColor: AppColors.primary.withValues(alpha: 0.15),
+          checkmarkColor: AppColors.primary,
+          onSelected: (val) {
+            setState(() {
+              if (val) {
+                _selectedWorkModels.add(key);
+              } else {
+                _selectedWorkModels.remove(key);
+              }
+            });
+          },
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildEmploymentTypesSelector() {
+    final options = [
+      {'key': 'full_time', 'label': 'Full-Time'},
+      {'key': 'intern', 'label': 'Intern'},
+      {'key': 'intern_ppo', 'label': 'Intern + PPO'},
+      {'key': 'contract', 'label': 'Contractual'},
+      {'key': 'part_time', 'label': 'Part-Time'},
+      {'key': 'freelance', 'label': 'Freelance'},
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: options.map((opt) {
+        final key = opt['key']!;
+        final selected = _selectedEmploymentTypes.contains(key);
+        return FilterChip(
+          label: Text(opt['label']!, style: const TextStyle(fontSize: 12)),
+          selected: selected,
+          selectedColor: AppColors.primary.withValues(alpha: 0.15),
+          checkmarkColor: AppColors.primary,
+          onSelected: (val) {
+            setState(() {
+              if (val) {
+                _selectedEmploymentTypes.add(key);
+              } else {
+                _selectedEmploymentTypes.remove(key);
+              }
+            });
+          },
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildSenioritiesAndYoESelector() {
+    final seniorities = [
+      {'key': 'intern', 'label': 'Intern'},
+      {'key': 'entry', 'label': 'Entry / Junior'},
+      {'key': 'mid', 'label': 'Mid-Level'},
+      {'key': 'senior', 'label': 'Senior'},
+      {'key': 'staff', 'label': 'Staff / Lead'},
+    ];
+    final yoeOptions = <int?>[null, 1, 2, 3, 5];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: seniorities.map((opt) {
+            final key = opt['key']!;
+            final selected = _selectedSeniorities.contains(key);
+            return FilterChip(
+              label: Text(opt['label']!, style: const TextStyle(fontSize: 12)),
+              selected: selected,
+              selectedColor: AppColors.primary.withValues(alpha: 0.15),
+              checkmarkColor: AppColors.primary,
+              onSelected: (val) {
+                setState(() {
+                  if (val) {
+                    _selectedSeniorities.add(key);
+                  } else {
+                    _selectedSeniorities.remove(key);
+                  }
+                });
+              },
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: yoeOptions.map((yoe) {
+            final selected = _maxRequiredYoE == yoe;
+            return ChoiceChip(
+              label: Text(yoe == null ? 'Any YoE' : 'Max $yoe YoE', style: const TextStyle(fontSize: 12)),
+              selected: selected,
+              onSelected: (val) {
+                if (val) {
+                  setState(() => _maxRequiredYoE = yoe);
+                }
+              },
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompensationFilterSelector() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Disclosed Salary Only', style: TextStyle(fontSize: 13)),
+          value: _salaryDisclosedOnly,
+          onChanged: (val) => setState(() => _salaryDisclosedOnly = val),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('Minimum Annual Salary (USD Eq.)', style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant)),
+            Text(
+              _salaryMinUSD < 5000 ? 'Any' : '\$${(_salaryMinUSD / 1000).round()}k+ USD/yr',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.primary),
+            ),
+          ],
+        ),
+        Slider(
+          value: _salaryMinUSD,
+          min: 0,
+          max: 250000,
+          divisions: 50,
+          onChanged: (val) => setState(() => _salaryMinUSD = val),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAtsQuickToggles() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        FilterChip(
+          label: const Text('Easy Apply Only', style: TextStyle(fontSize: 12)),
+          selected: _easyApplyOnly,
+          onSelected: (val) => setState(() => _easyApplyOnly = val),
+        ),
+        FilterChip(
+          label: const Text('Tailored Docs Ready', style: TextStyle(fontSize: 12)),
+          selected: _tailoredOnly,
+          onSelected: (val) => setState(() => _tailoredOnly = val),
+        ),
+        FilterChip(
+          label: const Text('Alert Criteria Met', style: TextStyle(fontSize: 12)),
+          selected: _criteriaMetOnly,
+          onSelected: (val) => setState(() => _criteriaMetOnly = val),
+        ),
+      ],
     );
   }
 

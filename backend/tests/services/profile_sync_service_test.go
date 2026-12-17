@@ -1,9 +1,11 @@
 package services_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/services"
 )
@@ -162,5 +164,89 @@ func TestMergeProjectTechIntoSkillsDeduplication(testingContext *testing.T) {
 	mergedSkills := services.MergeProjectTechIntoSkills(existingSkills, projects)
 	if len(mergedSkills) != 5 {
 		testingContext.Fatalf("expected 5 unique skills, got %d: %v", len(mergedSkills), mergedSkills)
+	}
+}
+
+/*
+TestQuickFillSyncFormattingAndHashing verifies that custom_form_answers are formatted into quick_fill.json,
+rendered into PROFILE.md, and hashed deterministically regardless of volatile timestamps.
+*/
+func TestQuickFillSyncFormattingAndHashing(testingContext *testing.T) {
+	quickFill := map[string]any{
+		"work_authorization": "Authorized",
+		"notice_period":      "Immediate",
+		"expected_salary":    "24 LPA",
+	}
+
+	quickFillBytes, err := services.FormatQuickFillJSON(quickFill)
+	if err != nil {
+		testingContext.Fatalf("FormatQuickFillJSON failed: %v", err)
+	}
+	var parsed map[string]any
+	if unmarshalErr := json.Unmarshal(quickFillBytes, &parsed); unmarshalErr != nil {
+		testingContext.Fatalf("failed parsing quick_fill.json: %v", unmarshalErr)
+	}
+	if parsed["notice_period"] != "Immediate" || parsed["expected_salary"] != "24 LPA" {
+		testingContext.Fatalf("unexpected quick_fill.json content: %+v", parsed)
+	}
+
+	payloadOne := services.CandidateProfileSyncPayload{
+		FullName:          "Dhruv Test",
+		CustomFormAnswers: quickFill,
+		SyncedAt:          "2026-12-17T10:00:00Z",
+	}
+	payloadTwo := services.CandidateProfileSyncPayload{
+		FullName:          "Dhruv Test",
+		CustomFormAnswers: quickFill,
+		SyncedAt:          "2026-12-18T12:00:00Z",
+	}
+
+	if services.ComputeProfileContentHash(payloadOne) != services.ComputeProfileContentHash(payloadTwo) {
+		testingContext.Fatalf("expected identical content hashes when only SyncedAt differs")
+	}
+
+	markdown := services.FormatProfileMarkdown(payloadOne)
+	if !strings.Contains(markdown, "## Quick Fill & Application Answers") || !strings.Contains(markdown, "24 LPA") {
+		testingContext.Fatalf("expected Quick Fill section in PROFILE.md, got:\n%s", markdown)
+	}
+}
+
+/*
+TestResolveBidirectionalSyncDirection verifies push, pull, in_sync, and conflict timestamp winner logic.
+*/
+func TestResolveBidirectionalSyncDirection(testingContext *testing.T) {
+	now := time.Now().UTC()
+	earlier := now.Add(-1 * time.Hour)
+
+	if dir := services.ResolveBidirectionalSyncDirection("auto", "h1", "h1", "h1", true, now, earlier); dir != "in_sync" {
+		testingContext.Fatalf("expected in_sync when both match last synced hash, got %s", dir)
+	}
+	if dir := services.ResolveBidirectionalSyncDirection("auto", "h2", "h1", "h1", true, now, earlier); dir != "push" {
+		testingContext.Fatalf("expected push when only local changed, got %s", dir)
+	}
+	if dir := services.ResolveBidirectionalSyncDirection("auto", "h1", "h2", "h1", true, earlier, now); dir != "pull" {
+		testingContext.Fatalf("expected pull when only remote changed, got %s", dir)
+	}
+	if dir := services.ResolveBidirectionalSyncDirection("auto", "h2", "h3", "h1", true, earlier, now); dir != "pull" {
+		testingContext.Fatalf("expected pull when both changed and remote is newer, got %s", dir)
+	}
+	if dir := services.ResolveBidirectionalSyncDirection("auto", "h2", "h3", "h1", true, now, earlier); dir != "push" {
+		testingContext.Fatalf("expected push when both changed and local is newer, got %s", dir)
+	}
+	if dir := services.ResolveBidirectionalSyncDirection("auto", "h1", "", "", false, earlier, earlier); dir != "push" {
+		testingContext.Fatalf("expected push when remote profile does not exist yet, got %s", dir)
+	}
+}
+
+/*
+TestShouldAutoSyncProfileHandlesNilPool verifies ShouldAutoSyncProfile fails closed when pool or user ID is missing.
+*/
+func TestShouldAutoSyncProfileHandlesNilPool(testingContext *testing.T) {
+	syncService := services.NewProfileSyncService(nil, nil, "secret")
+	if syncService.ShouldAutoSyncProfile(context.Background(), "user-123") {
+		testingContext.Fatalf("expected false when database pool is nil")
+	}
+	if syncService.ShouldAutoSyncProfile(context.Background(), "") {
+		testingContext.Fatalf("expected false when user ID is empty")
 	}
 }

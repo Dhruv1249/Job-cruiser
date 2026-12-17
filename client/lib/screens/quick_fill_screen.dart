@@ -15,11 +15,13 @@ enum QuickFillViewMode {
 class QuickFillScreen extends StatefulWidget {
   final Map<String, dynamic>? initialProfileData;
   final Future<bool> Function(Map<String, dynamic> payload)? onSavePreferences;
+  final Future<Map<String, dynamic>?> Function()? onSyncOverleaf;
 
   const QuickFillScreen({
     super.key,
     this.initialProfileData,
     this.onSavePreferences,
+    this.onSyncOverleaf,
   });
 
   @override
@@ -31,6 +33,7 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   bool _isLoading = true;
+  bool _isSyncingOverleaf = false;
   QuickFillViewMode _viewMode = QuickFillViewMode.categories;
   String _selectedCategory = "All";
   String _copiedItemId = "";
@@ -151,6 +154,48 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
       await widget.onSavePreferences!(payload);
     } else {
       await _apiService.savePreferences(payload);
+    }
+  }
+
+  Future<void> _handleOverleafSync() async {
+    setState(() {
+      _isSyncingOverleaf = true;
+    });
+
+    final result = widget.onSyncOverleaf != null
+        ? await widget.onSyncOverleaf!()
+        : await _apiService.syncProfileToOverleaf(direction: 'auto');
+
+    if (!mounted) return;
+    setState(() {
+      _isSyncingOverleaf = false;
+    });
+
+    if (result != null && result["ok"] == true) {
+      final direction = result["direction"]?.toString() ?? "pushed";
+      if (direction == "pulled") {
+        await _loadPreferences();
+      }
+      if (!mounted) return;
+      final message = direction == "pulled"
+          ? "Pulled updated Quick Fill answers from Open-Overleaf!"
+          : direction == "in_sync"
+              ? "Quick Fill is already in sync with Open-Overleaf."
+              : "Synced Quick Fill answers to Open-Overleaf!";
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: AppColors.successGreen,
+        ),
+      );
+    } else {
+      final errorMessage = result?["error"]?.toString() ?? "Failed to sync Quick Fill with Open-Overleaf.";
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(errorMessage),
+          backgroundColor: AppColors.error,
+        ),
+      );
     }
   }
 
@@ -1153,9 +1198,33 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
             const SizedBox(width: 8),
           ],
           OutlinedButton.icon(
+            onPressed: _isSyncingOverleaf ? null : _handleOverleafSync,
+            icon: _isSyncingOverleaf
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync, size: 18),
+            label: Text(_isSyncingOverleaf ? "Syncing..." : "Sync Overleaf"),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
             onPressed: () => _showAddOrEditFieldDialog(),
             icon: const Icon(Icons.add_circle_outline, size: 18),
             label: const Text("Add Custom Field"),
+          ),
+        ] else ...[
+          IconButton(
+            onPressed: _isSyncingOverleaf ? null : _handleOverleafSync,
+            tooltip: "Sync Quick Fill with Open-Overleaf",
+            icon: _isSyncingOverleaf
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync),
           ),
         ],
       ],

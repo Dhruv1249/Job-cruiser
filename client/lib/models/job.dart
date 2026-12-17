@@ -29,6 +29,12 @@ class MatchedJob {
     this.isNew = false,
     this.hasTailoredDocs = false,
     this.aiModel = '',
+    this.workModel = '',
+    this.inferredRequiredYoE,
+    this.salaryMinUSD,
+    this.salaryMaxUSD,
+    this.notificationCriteriaMet = true,
+    this.isEasyApply = false,
   });
 
   final String jobId;
@@ -57,6 +63,12 @@ class MatchedJob {
   final bool isNew;
   final bool hasTailoredDocs;
   final String aiModel;
+  final String workModel;
+  final int? inferredRequiredYoE;
+  final int? salaryMinUSD;
+  final int? salaryMaxUSD;
+  final bool notificationCriteriaMet;
+  final bool isEasyApply;
 
   /// Formats the company name and job description for copying to the clipboard.
   String get copyableText {
@@ -80,6 +92,12 @@ class MatchedJob {
     bool? isNew,
     bool? hasTailoredDocs,
     String? aiModel,
+    String? workModel,
+    int? inferredRequiredYoE,
+    int? salaryMinUSD,
+    int? salaryMaxUSD,
+    bool? notificationCriteriaMet,
+    bool? isEasyApply,
   }) {
     return MatchedJob(
       jobId: jobId,
@@ -108,6 +126,12 @@ class MatchedJob {
       isNew: isNew ?? this.isNew,
       hasTailoredDocs: hasTailoredDocs ?? this.hasTailoredDocs,
       aiModel: aiModel ?? this.aiModel,
+      workModel: workModel ?? this.workModel,
+      inferredRequiredYoE: inferredRequiredYoE ?? this.inferredRequiredYoE,
+      salaryMinUSD: salaryMinUSD ?? this.salaryMinUSD,
+      salaryMaxUSD: salaryMaxUSD ?? this.salaryMaxUSD,
+      notificationCriteriaMet: notificationCriteriaMet ?? this.notificationCriteriaMet,
+      isEasyApply: isEasyApply ?? this.isEasyApply,
     );
   }
 
@@ -160,6 +184,12 @@ class MatchedJob {
       isNew: json['is_new'] as bool? ?? (!isViewedVal),
       hasTailoredDocs: json['has_tailored_docs'] as bool? ?? false,
       aiModel: json['ai_model'] as String? ?? json['aiModel'] as String? ?? '',
+      workModel: json['work_model'] as String? ?? '',
+      inferredRequiredYoE: (json['inferred_required_yoe'] as num?)?.toInt(),
+      salaryMinUSD: (json['salary_min_usd'] as num?)?.toInt(),
+      salaryMaxUSD: (json['salary_max_usd'] as num?)?.toInt(),
+      notificationCriteriaMet: json['notification_criteria_met'] as bool? ?? true,
+      isEasyApply: json['is_easy_apply'] as bool? ?? false,
     );
   }
 

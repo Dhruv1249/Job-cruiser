@@ -1344,9 +1344,15 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     setState(() => _isSyncingToOverleaf = false);
 
     if (result != null && result["ok"] == true) {
+      final direction = result["direction"]?.toString() ?? "pushed";
+      final message = direction == "pulled"
+          ? "Pulled updated profile & Quick Fill from Open-Overleaf!"
+          : direction == "in_sync"
+              ? "Profile & Quick Fill are already in sync with Open-Overleaf."
+              : "Profile & Quick Fill files synced to Open-Overleaf!";
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Candidate profile files (profile.json, PROFILE.md, profile_vars.tex) synced to Open-Overleaf!"),
+        SnackBar(
+          content: Text(message),
           backgroundColor: AppColors.successGreen,
         ),
       );

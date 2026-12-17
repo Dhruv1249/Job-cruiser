@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/Dhruv1249/Job-cruiser/backend/services"
 	"github.com/Dhruv1249/Job-cruiser/backend/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,31 +58,46 @@ type MatchedJobResponse struct {
 	IsViewed          bool     `json:"is_viewed"`
 	ApplicationStatus string   `json:"application_status"`
 	ViewedAt          *string  `json:"viewed_at"`
-	IsNew             bool     `json:"is_new"`
-	HasTailoredDocs   bool     `json:"has_tailored_docs"`
-	AIModel           string   `json:"ai_model"`
+	IsNew                   bool     `json:"is_new"`
+	HasTailoredDocs         bool     `json:"has_tailored_docs"`
+	AIModel                 string   `json:"ai_model"`
+	WorkModel               string   `json:"work_model"`
+	InferredRequiredYoE     *int     `json:"inferred_required_yoe"`
+	SalaryMinUSD            *int     `json:"salary_min_usd"`
+	SalaryMaxUSD            *int     `json:"salary_max_usd"`
+	NotificationCriteriaMet bool     `json:"notification_criteria_met"`
+	IsEasyApply             bool     `json:"is_easy_apply"`
 }
 
 /*
 MatchedJobsQueryOptions captures all filtering, search, pagination, and projection parameters for BuildMatchedJobsSQL.
 */
 type MatchedJobsQueryOptions struct {
-	UserID             interface{}
-	MinScore           int
-	MaxScore           int
-	HoursFilter        int
-	DaysFilter         int
-	MatchScope         string
-	RemoteOnly         bool
-	ViewedOnly         bool
-	UnviewedOnly       bool
-	SortBy             string
-	ApplicationStatus  string
-	SourceParam        string
-	SearchQuery        string
-	IncludeDescription bool
-	Limit              int
-	Offset             int
+	UserID              interface{}
+	MinScore            int
+	MaxScore            int
+	HoursFilter         int
+	DaysFilter          int
+	MatchScope          string
+	RemoteOnly          bool
+	ViewedOnly          bool
+	UnviewedOnly        bool
+	SortBy              string
+	ApplicationStatus   string
+	SourceParam         string
+	SearchQuery         string
+	IncludeDescription  bool
+	WorkModels          []string
+	EmploymentTypes     []string
+	Seniorities         []string
+	SalaryMinUSD        int
+	SalaryDisclosedOnly bool
+	MaxRequiredYoE      int
+	EasyApplyOnly       bool
+	TailoredOnly        bool
+	CriteriaMetOnly     bool
+	Limit               int
+	Offset              int
 }
 
 /*
@@ -122,6 +139,78 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 
 	if opts.RemoteOnly {
 		conditions = append(conditions, "j.is_remote = true")
+	}
+
+	if len(opts.WorkModels) > 0 {
+		var wmConds []string
+		for _, rawModel := range opts.WorkModels {
+			cleaned := strings.ToLower(strings.TrimSpace(rawModel))
+			if cleaned == "" || cleaned == "all" || cleaned == "any" {
+				continue
+			}
+			args = append(args, "%"+cleaned+"%")
+			idx := len(args)
+			if cleaned == "remote" {
+				wmConds = append(wmConds, fmt.Sprintf("(LOWER(COALESCE(j.work_model, '')) LIKE $%d OR j.is_remote = true)", idx))
+			} else if cleaned == "onsite" {
+				wmConds = append(wmConds, fmt.Sprintf("(LOWER(COALESCE(j.work_model, '')) LIKE $%d OR (COALESCE(j.work_model, '') = '' AND j.is_remote = false))", idx))
+			} else {
+				wmConds = append(wmConds, fmt.Sprintf("LOWER(COALESCE(j.work_model, '')) LIKE $%d", idx))
+			}
+		}
+		if len(wmConds) > 0 {
+			conditions = append(conditions, "("+strings.Join(wmConds, " OR ")+")")
+		}
+	}
+
+	if len(opts.EmploymentTypes) > 0 {
+		var empTypes []string
+		for _, rawEmp := range opts.EmploymentTypes {
+			cleaned := strings.ToLower(strings.TrimSpace(rawEmp))
+			if cleaned != "" && cleaned != "all" {
+				empTypes = append(empTypes, cleaned)
+			}
+		}
+		if len(empTypes) > 0 {
+			args = append(args, empTypes)
+			conditions = append(conditions, fmt.Sprintf("LOWER(COALESCE(j.employment_type, j.job_type, '')) = ANY($%d)", len(args)))
+		}
+	}
+
+	if len(opts.Seniorities) > 0 {
+		var senConds []string
+		for _, rawSen := range opts.Seniorities {
+			cleaned := strings.ToLower(strings.TrimSpace(rawSen))
+			if cleaned != "" && cleaned != "all" {
+				args = append(args, "%"+cleaned+"%")
+				idx := len(args)
+				senConds = append(senConds, fmt.Sprintf("(LOWER(COALESCE(ujm.seniority, '')) LIKE $%d OR LOWER(j.title) LIKE $%d)", idx, idx))
+			}
+		}
+		if len(senConds) > 0 {
+			conditions = append(conditions, "("+strings.Join(senConds, " OR ")+")")
+		}
+	}
+
+	if opts.SalaryDisclosedOnly {
+		conditions = append(conditions, "(COALESCE(j.salary_min_usd, j.salary_min, j.salary_max, 0) > 0)")
+	}
+	if opts.SalaryMinUSD > 0 {
+		args = append(args, opts.SalaryMinUSD)
+		conditions = append(conditions, fmt.Sprintf("COALESCE(j.salary_max_usd, j.salary_min_usd, 0) >= $%d", len(args)))
+	}
+	if opts.MaxRequiredYoE > 0 {
+		args = append(args, opts.MaxRequiredYoE)
+		conditions = append(conditions, fmt.Sprintf("(j.inferred_required_yoe IS NULL OR j.inferred_required_yoe <= $%d)", len(args)))
+	}
+	if opts.EasyApplyOnly {
+		conditions = append(conditions, "j.is_easy_apply = true")
+	}
+	if opts.TailoredOnly {
+		conditions = append(conditions, "(EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = j.id AND rv.status != 'failed') OR EXISTS (SELECT 1 FROM cover_letter_versions clv WHERE clv.user_id = $1 AND clv.job_id = j.id AND clv.status != 'failed'))")
+	}
+	if opts.CriteriaMetOnly {
+		conditions = append(conditions, "COALESCE(ujm.notification_criteria_met, false) = true")
 	}
 
 	if opts.ApplicationStatus == "unapplied" {
@@ -207,8 +296,11 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 			innerOrderBy = "ORDER BY j.scraped_at ASC"
 			outerOrderBy = "ORDER BY pj.scraped_at_raw ASC"
 		case "salary_desc":
-			innerOrderBy = "ORDER BY COALESCE(j.salary_max, j.salary_min, 0) DESC, j.scraped_at DESC"
-			outerOrderBy = "ORDER BY COALESCE(j.salary_max, j.salary_min, 0) DESC, pj.scraped_at_raw DESC"
+			innerOrderBy = "ORDER BY COALESCE(j.salary_max_usd, j.salary_min_usd, j.salary_max, j.salary_min, 0) DESC, j.scraped_at DESC"
+			outerOrderBy = "ORDER BY COALESCE(j.salary_max_usd, j.salary_min_usd, j.salary_max, j.salary_min, 0) DESC, pj.scraped_at_raw DESC"
+		case "yoe_asc":
+			innerOrderBy = "ORDER BY COALESCE(j.inferred_required_yoe, 99) ASC, COALESCE(ujm.match_score, 0) DESC, j.scraped_at DESC"
+			outerOrderBy = "ORDER BY COALESCE(pj.inferred_required_yoe, 99) ASC, pj.match_score DESC, pj.scraped_at_raw DESC"
 		case "relevance":
 			innerOrderBy = fmt.Sprintf("ORDER BY (%s) DESC, COALESCE(ujm.match_score, 0) DESC, j.scraped_at DESC", searchRankExpr)
 			outerOrderBy = "ORDER BY pj.search_rank DESC, pj.match_score DESC, pj.scraped_at_raw DESC"
@@ -238,6 +330,7 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 				(ujv.viewed_at IS NOT NULL) AS is_viewed,
 				ujv.viewed_at AS viewed_at_raw,
 				COALESCE(app.status, 'unapplied') AS application_status,
+				j.inferred_required_yoe AS inferred_required_yoe,
 				%s
 			%s
 			LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
@@ -275,7 +368,13 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 			pj.viewed_at_raw::text AS viewed_at,
 			(pj.scraped_at_raw >= NOW() - INTERVAL '24 hours' AND NOT pj.is_viewed) AS is_new,
 			(EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = j.id AND rv.status != 'failed') OR EXISTS (SELECT 1 FROM cover_letter_versions clv WHERE clv.user_id = $1 AND clv.job_id = j.id AND clv.status != 'failed')) AS has_tailored_docs,
-			COALESCE(ujm.ai_model, '') AS ai_model
+			COALESCE(ujm.ai_model, '') AS ai_model,
+			COALESCE(NULLIF(j.work_model, ''), CASE WHEN j.is_remote THEN 'remote' ELSE 'onsite' END) AS work_model,
+			j.inferred_required_yoe,
+			j.salary_min_usd,
+			j.salary_max_usd,
+			COALESCE(ujm.notification_criteria_met, true) AS notification_criteria_met,
+			COALESCE(j.is_easy_apply, false) AS is_easy_apply
 		FROM paged_jobs pj
 		JOIN jobs j ON j.id = pj.job_id
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
@@ -333,25 +432,60 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 		offset = 0
 	}
 
+	maxYoeParam := c.DefaultQuery("max_yoe", "0")
+	maxYoe, maxYoeErr := strconv.Atoi(maxYoeParam)
+	if maxYoeErr != nil || maxYoe < 0 {
+		maxYoe = 0
+	}
+
+	salaryMinUSDParam := c.DefaultQuery("salary_min_usd", "0")
+	salaryMinUSD, salErr := strconv.Atoi(salaryMinUSDParam)
+	if salErr != nil || salaryMinUSD < 0 {
+		salaryMinUSD = 0
+	}
+
+	parseCSVList := func(raw string) []string {
+		if strings.TrimSpace(raw) == "" {
+			return nil
+		}
+		parts := strings.Split(raw, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	}
+
 	includeDescription := c.DefaultQuery("include_description", "true") != "false"
 
 	query, args := BuildMatchedJobsSQL(MatchedJobsQueryOptions{
-		UserID:             userID,
-		MinScore:           minScore,
-		MaxScore:           maxScore,
-		HoursFilter:        hoursFilter,
-		DaysFilter:         daysFilter,
-		MatchScope:         c.DefaultQuery("match_scope", "all"),
-		RemoteOnly:         c.DefaultQuery("remote_only", "false") == "true",
-		ViewedOnly:         c.DefaultQuery("viewed_only", "false") == "true",
-		UnviewedOnly:       c.DefaultQuery("unviewed_only", "false") == "true",
-		SortBy:             c.DefaultQuery("sort_by", "score_desc"),
-		ApplicationStatus:  c.DefaultQuery("application_status", "all"),
-		SourceParam:        c.DefaultQuery("source", "all"),
-		SearchQuery:        strings.TrimSpace(c.DefaultQuery("search", "")),
-		IncludeDescription: includeDescription,
-		Limit:              limit,
-		Offset:             offset,
+		UserID:              userID,
+		MinScore:            minScore,
+		MaxScore:            maxScore,
+		HoursFilter:         hoursFilter,
+		DaysFilter:          daysFilter,
+		MatchScope:          c.DefaultQuery("match_scope", "all"),
+		RemoteOnly:          c.DefaultQuery("remote_only", "false") == "true",
+		ViewedOnly:          c.DefaultQuery("viewed_only", "false") == "true",
+		UnviewedOnly:        c.DefaultQuery("unviewed_only", "false") == "true",
+		SortBy:              c.DefaultQuery("sort_by", "score_desc"),
+		ApplicationStatus:   c.DefaultQuery("application_status", "all"),
+		SourceParam:         c.DefaultQuery("source", "all"),
+		SearchQuery:         strings.TrimSpace(c.DefaultQuery("search", "")),
+		IncludeDescription:  includeDescription,
+		WorkModels:          parseCSVList(c.DefaultQuery("work_models", "")),
+		EmploymentTypes:     parseCSVList(c.DefaultQuery("employment_types", "")),
+		Seniorities:         parseCSVList(c.DefaultQuery("seniorities", "")),
+		SalaryMinUSD:        salaryMinUSD,
+		SalaryDisclosedOnly: c.DefaultQuery("salary_disclosed_only", "false") == "true",
+		MaxRequiredYoE:      maxYoe,
+		EasyApplyOnly:       c.DefaultQuery("easy_apply_only", "false") == "true",
+		TailoredOnly:        c.DefaultQuery("tailored_only", "false") == "true",
+		CriteriaMetOnly:     c.DefaultQuery("criteria_met_only", "false") == "true",
+		Limit:               limit,
+		Offset:              offset,
 	})
 
 	rows, err := h.DB.Query(context.Background(), query, args...)
@@ -394,6 +528,12 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 			&job.IsNew,
 			&job.HasTailoredDocs,
 			&job.AIModel,
+			&job.WorkModel,
+			&job.InferredRequiredYoE,
+			&job.SalaryMinUSD,
+			&job.SalaryMaxUSD,
+			&job.NotificationCriteriaMet,
+			&job.IsEasyApply,
 		); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to scan matched job row: " + err.Error()})
 			return
@@ -425,13 +565,15 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 }
 
 /*
-GetMatchStatus checks whether AI matching evaluations are pending or active for recent jobs.
+GetMatchStatus checks whether AI matching evaluations are pending or active globally and for the calling user.
 */
 func (h *MatchedJobsHandler) GetMatchStatus(c *gin.Context) {
 	if h.DB == nil {
 		c.JSON(http.StatusOK, gin.H{
-			"is_evaluating": false,
-			"pending_count": 0,
+			"is_evaluating":        false,
+			"pending_count":        0,
+			"user_evaluated_count": 0,
+			"user_pending_count":   0,
 		})
 		return
 	}
@@ -454,10 +596,394 @@ func (h *MatchedJobsHandler) GetMatchStatus(c *gin.Context) {
 		return
 	}
 
+	userEvaluatedCount := 0
+	userPendingCount := count
+	if userID, exists := c.Get("user_id"); exists {
+		_ = h.DB.QueryRow(
+			c.Request.Context(),
+			`SELECT COUNT(*) FROM user_job_matches WHERE user_id = $1`,
+			userID,
+		).Scan(&userEvaluatedCount)
+	}
+
 	isEvaluating := count > 0
 	c.JSON(http.StatusOK, gin.H{
-		"is_evaluating": isEvaluating,
-		"pending_count": count,
+		"is_evaluating":        isEvaluating,
+		"pending_count":        count,
+		"user_evaluated_count": userEvaluatedCount,
+		"user_pending_count":   userPendingCount,
+	})
+}
+
+/*
+GetMatchedJobsStats returns comprehensive ATS-grade analytics and AI calibration metrics for the authenticated user.
+*/
+func (h *MatchedJobsHandler) GetMatchedJobsStats(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	userIDStr := fmt.Sprintf("%v", userID)
+	if h.DB == nil {
+		c.JSON(http.StatusOK, gin.H{"total_evaluated": 0})
+		return
+	}
+
+	daysParam, _ := strconv.Atoi(c.DefaultQuery("days", "30"))
+	if daysParam <= 0 || daysParam > 90 {
+		daysParam = 30
+	}
+
+	ctx := c.Request.Context()
+	fxSvc := services.NewCurrencyService(h.DB, "")
+	fxRates := fxSvc.GetRates(ctx)
+	calibSvc := services.NewMatchCalibrationService(h.DB)
+
+	userCurrency := "USD"
+	userMinSalary := 0
+	_ = h.DB.QueryRow(ctx, `SELECT COALESCE(NULLIF(currency, ''), 'USD'), COALESCE(min_salary, 0) FROM user_preferences WHERE user_id = $1`, userIDStr).Scan(&userCurrency, &userMinSalary)
+
+	var totalEvaluated, totalMatched, new24h, new7d int
+	var tier90, tier80, tier60, tier35, tierBelow35 int
+	var viewedCount, appliedCount, tailoredCount, dismissedCount, easyApplyCount int
+	var salaryDisclosedCount, criteriaMetCount int
+	var avgScore float64
+	var minSalaryUSD, medianSalaryUSD, p75SalaryUSD, maxSalaryUSD int
+
+	var employmentBreakdown []gin.H
+	var workModelBreakdown []gin.H
+	var experienceBreakdown []gin.H
+	var sourceBreakdown []gin.H
+	var topCompanies []gin.H
+	var conversionByTier []gin.H
+	var calibrationSummary services.UserMatchCalibrationSummary
+
+	var wg sync.WaitGroup
+	wg.Add(8)
+
+	go func() {
+		defer wg.Done()
+		_ = h.DB.QueryRow(ctx, `
+			SELECT
+				COUNT(*)::int,
+				COUNT(*) FILTER (WHERE COALESCE(ujm.is_ai_matched, false) = true)::int,
+				COUNT(*) FILTER (WHERE j.scraped_at >= NOW() - INTERVAL '24 hours')::int,
+				COUNT(*) FILTER (WHERE j.scraped_at >= NOW() - INTERVAL '7 days')::int,
+				COUNT(*) FILTER (WHERE ujm.match_score >= 90)::int,
+				COUNT(*) FILTER (WHERE ujm.match_score >= 80 AND ujm.match_score < 90)::int,
+				COUNT(*) FILTER (WHERE ujm.match_score >= 60 AND ujm.match_score < 80)::int,
+				COUNT(*) FILTER (WHERE ujm.match_score >= 35 AND ujm.match_score < 60)::int,
+				COUNT(*) FILTER (WHERE ujm.match_score < 35)::int,
+				COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
+				COUNT(*) FILTER (WHERE ujv.viewed_at IS NOT NULL)::int,
+				COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int,
+				COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = ujm.job_id AND rv.status != 'failed'))::int,
+				COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int,
+				COUNT(*) FILTER (WHERE COALESCE(j.is_easy_apply, false) = true)::int,
+				COUNT(*) FILTER (WHERE COALESCE(j.salary_min_usd, j.salary_min, j.salary_max, 0) > 0)::int,
+				COUNT(*) FILTER (WHERE COALESCE(ujm.notification_criteria_met, true) = true)::int,
+				COALESCE(MIN(j.salary_min_usd) FILTER (WHERE j.salary_min_usd > 0), 0)::int,
+				COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY j.salary_min_usd) FILTER (WHERE j.salary_min_usd > 0), 0)::int,
+				COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY COALESCE(j.salary_max_usd, j.salary_min_usd)) FILTER (WHERE COALESCE(j.salary_max_usd, j.salary_min_usd) > 0), 0)::int,
+				COALESCE(MAX(COALESCE(j.salary_max_usd, j.salary_min_usd)) FILTER (WHERE COALESCE(j.salary_max_usd, j.salary_min_usd) > 0), 0)::int
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			LEFT JOIN user_job_views ujv ON ujv.user_id = ujm.user_id AND ujv.job_id = ujm.job_id
+			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+			WHERE ujm.user_id = $1
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval;
+		`, userIDStr, strconv.Itoa(daysParam)).Scan(
+			&totalEvaluated, &totalMatched, &new24h, &new7d,
+			&tier90, &tier80, &tier60, &tier35, &tierBelow35,
+			&avgScore, &viewedCount, &appliedCount, &tailoredCount, &dismissedCount, &easyApplyCount,
+			&salaryDisclosedCount, &criteriaMetCount,
+			&minSalaryUSD, &medianSalaryUSD, &p75SalaryUSD, &maxSalaryUSD,
+		)
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(LOWER(COALESCE(j.employment_type, j.job_type, '')), ''), 'unspecified') AS emp_type,
+			       COUNT(*)::int,
+			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
+			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
+			       COALESCE(ROUND(AVG(j.salary_min_usd) FILTER (WHERE j.salary_min_usd > 0)), 0)::int
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			WHERE ujm.user_id = $1
+			  AND COALESCE(ujm.is_dismissed, false) = false
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+			GROUP BY 1
+			ORDER BY COUNT(*) DESC;
+		`, userIDStr, strconv.Itoa(daysParam))
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var empType string
+			var cnt, eliteCnt, avgSalUSD int
+			var avgSc float64
+			if scanErr := rows.Scan(&empType, &cnt, &eliteCnt, &avgSc, &avgSalUSD); scanErr == nil {
+				employmentBreakdown = append(employmentBreakdown, gin.H{
+					"employment_type": empType,
+					"count":           cnt,
+					"elite_count":     eliteCnt,
+					"avg_score":       avgSc,
+					"avg_salary_usd":  avgSalUSD,
+					"avg_salary_user": fxSvc.ConvertAmount(ctx, float64(avgSalUSD), "USD", userCurrency),
+				})
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(LOWER(j.work_model), ''), CASE WHEN j.is_remote THEN 'remote' ELSE 'onsite' END) AS wm,
+			       COUNT(*)::int,
+			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
+			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			WHERE ujm.user_id = $1
+			  AND COALESCE(ujm.is_dismissed, false) = false
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+			GROUP BY 1
+			ORDER BY COUNT(*) DESC;
+		`, userIDStr, strconv.Itoa(daysParam))
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var wm string
+			var cnt, eliteCnt int
+			var avgSc float64
+			if scanErr := rows.Scan(&wm, &cnt, &eliteCnt, &avgSc); scanErr == nil {
+				workModelBreakdown = append(workModelBreakdown, gin.H{
+					"work_model":  wm,
+					"count":       cnt,
+					"elite_count": eliteCnt,
+					"avg_score":   avgSc,
+				})
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT CASE
+				WHEN j.inferred_required_yoe IS NULL THEN 'unspecified'
+				WHEN j.inferred_required_yoe = 0 THEN '0_intern_fresher'
+				WHEN j.inferred_required_yoe <= 2 THEN '1_2_entry'
+				WHEN j.inferred_required_yoe <= 5 THEN '3_5_mid'
+				ELSE '6_plus_senior'
+			END AS yoe_band,
+			       COUNT(*)::int,
+			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			WHERE ujm.user_id = $1
+			  AND COALESCE(ujm.is_dismissed, false) = false
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+			GROUP BY 1
+			ORDER BY 1 ASC;
+		`, userIDStr, strconv.Itoa(daysParam))
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var band string
+			var cnt int
+			var avgSc float64
+			if scanErr := rows.Scan(&band, &cnt, &avgSc); scanErr == nil {
+				experienceBreakdown = append(experienceBreakdown, gin.H{
+					"band":      band,
+					"count":     cnt,
+					"avg_score": avgSc,
+				})
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(j.source, ''), 'unknown'),
+			       COUNT(*)::int,
+			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
+			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
+			       COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+			WHERE ujm.user_id = $1
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+			GROUP BY 1
+			ORDER BY COUNT(*) FILTER (WHERE ujm.match_score >= 80) DESC, COUNT(*) DESC
+			LIMIT 12;
+		`, userIDStr, strconv.Itoa(daysParam))
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var src string
+			var cnt, eliteCnt, appCnt int
+			var avgSc float64
+			if scanErr := rows.Scan(&src, &cnt, &eliteCnt, &avgSc, &appCnt); scanErr == nil {
+				sourceBreakdown = append(sourceBreakdown, gin.H{
+					"source":        src,
+					"count":         cnt,
+					"elite_count":   eliteCnt,
+					"avg_score":     avgSc,
+					"applied_count": appCnt,
+				})
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT c.name, COUNT(*)::int, COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			JOIN companies c ON c.id = j.company_id
+			WHERE ujm.user_id = $1
+			  AND ujm.match_score >= 70
+			  AND COALESCE(ujm.is_dismissed, false) = false
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+			GROUP BY c.name
+			ORDER BY COUNT(*) DESC, AVG(ujm.match_score) DESC
+			LIMIT 10;
+		`, userIDStr, strconv.Itoa(daysParam))
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			var cnt int
+			var avgSc float64
+			if scanErr := rows.Scan(&name, &cnt, &avgSc); scanErr == nil {
+				topCompanies = append(topCompanies, gin.H{
+					"company_name": name,
+					"count":        cnt,
+					"avg_score":    avgSc,
+				})
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		rows, err := h.DB.Query(ctx, `
+			SELECT CASE
+				WHEN ujm.match_score >= 90 THEN '90-100'
+				WHEN ujm.match_score >= 80 THEN '80-89'
+				WHEN ujm.match_score >= 60 THEN '60-79'
+				ELSE 'below_60'
+			END AS tier,
+			       COUNT(*)::int,
+			       COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int,
+			       COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int
+			FROM user_job_matches ujm
+			JOIN jobs j ON j.id = ujm.job_id
+			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+			WHERE ujm.user_id = $1
+			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+			GROUP BY 1;
+		`, userIDStr, strconv.Itoa(daysParam))
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var tier string
+			var totalCnt, appCnt, disCnt int
+			if scanErr := rows.Scan(&tier, &totalCnt, &appCnt, &disCnt); scanErr == nil {
+				conversionByTier = append(conversionByTier, gin.H{
+					"tier":            tier,
+					"total":           totalCnt,
+					"applied_count":   appCnt,
+					"dismissed_count": disCnt,
+				})
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		calibrationSummary = calibSvc.ComputeUserCalibrationSummary(ctx, userIDStr)
+	}()
+
+	wg.Wait()
+
+	if employmentBreakdown == nil {
+		employmentBreakdown = []gin.H{}
+	}
+	if workModelBreakdown == nil {
+		workModelBreakdown = []gin.H{}
+	}
+	if experienceBreakdown == nil {
+		experienceBreakdown = []gin.H{}
+	}
+	if sourceBreakdown == nil {
+		sourceBreakdown = []gin.H{}
+	}
+	if topCompanies == nil {
+		topCompanies = []gin.H{}
+	}
+	if conversionByTier == nil {
+		conversionByTier = []gin.H{}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"window_days":            daysParam,
+		"total_evaluated":        totalEvaluated,
+		"total_matched":          totalMatched,
+		"new_last_24h":           new24h,
+		"new_last_7d":            new7d,
+		"avg_score":              avgScore,
+		"viewed_count":           viewedCount,
+		"applied_count":          appliedCount,
+		"tailored_count":         tailoredCount,
+		"dismissed_count":        dismissedCount,
+		"easy_apply_count":       easyApplyCount,
+		"salary_disclosed_count": salaryDisclosedCount,
+		"criteria_met_count":     criteriaMetCount,
+		"score_tiers": gin.H{
+			"tier_90_100":  tier90,
+			"tier_80_89":   tier80,
+			"tier_60_79":   tier60,
+			"tier_35_59":   tier35,
+			"tier_below_35": tierBelow35,
+		},
+		"salary_summary": gin.H{
+			"user_currency":       userCurrency,
+			"user_min_salary":     userMinSalary,
+			"disclosed_count":     salaryDisclosedCount,
+			"min_usd":             minSalaryUSD,
+			"median_usd":          medianSalaryUSD,
+			"p75_usd":             p75SalaryUSD,
+			"max_usd":             maxSalaryUSD,
+			"median_user_currency": fxSvc.ConvertAmount(ctx, float64(medianSalaryUSD), "USD", userCurrency),
+			"p75_user_currency":    fxSvc.ConvertAmount(ctx, float64(p75SalaryUSD), "USD", userCurrency),
+		},
+		"employment_breakdown":  employmentBreakdown,
+		"work_model_breakdown":  workModelBreakdown,
+		"experience_breakdown":  experienceBreakdown,
+		"source_breakdown":      sourceBreakdown,
+		"top_companies":         topCompanies,
+		"conversion_by_tier":    conversionByTier,
+		"ai_calibration_summary": calibrationSummary,
+		"fx_rates":              fxRates,
 	})
 }
 
@@ -501,7 +1027,13 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 			ujv.viewed_at::text AS viewed_at,
 			(j.scraped_at >= NOW() - INTERVAL '24 hours' AND ujv.viewed_at IS NULL) AS is_new,
 			(EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = j.id AND rv.status != 'failed') OR EXISTS (SELECT 1 FROM cover_letter_versions clv WHERE clv.user_id = $1 AND clv.job_id = j.id AND clv.status != 'failed')) AS has_tailored_docs,
-			COALESCE(ujm.ai_model, '') AS ai_model
+			COALESCE(ujm.ai_model, '') AS ai_model,
+			COALESCE(NULLIF(j.work_model, ''), CASE WHEN j.is_remote THEN 'remote' ELSE 'onsite' END) AS work_model,
+			j.inferred_required_yoe,
+			j.salary_min_usd,
+			j.salary_max_usd,
+			COALESCE(ujm.notification_criteria_met, true) AS notification_criteria_met,
+			COALESCE(j.is_easy_apply, false) AS is_easy_apply
 		FROM jobs j
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
 		LEFT JOIN companies comp ON j.company_id = comp.id
@@ -542,6 +1074,12 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 		&job.IsNew,
 		&job.HasTailoredDocs,
 		&job.AIModel,
+		&job.WorkModel,
+		&job.InferredRequiredYoE,
+		&job.SalaryMinUSD,
+		&job.SalaryMaxUSD,
+		&job.NotificationCriteriaMet,
+		&job.IsEasyApply,
 	)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})

@@ -242,3 +242,75 @@ func TestMCPClientGetUserProfileSuccess(testingContext *testing.T) {
 	}
 }
 
+/*
+TestMCPClientBatchWriteFilesAndGetFileHistory verifies MCP batch_write_files and get_file_history RPC invocations.
+*/
+func TestMCPClientBatchWriteFilesAndGetFileHistory(testingContext *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var requestBody map[string]interface{}
+		json.NewDecoder(request.Body).Decode(&requestBody)
+		toolName, _ := requestBody["tool"].(string)
+		args := requestBody["arguments"].(map[string]interface{})
+
+		writer.Header().Set("Content-Type", "application/json")
+		switch toolName {
+		case "batch_write_files":
+			filesArg := args["files"].([]interface{})
+			if len(filesArg) != 2 {
+				http.Error(writer, "expected 2 files", http.StatusBadRequest)
+				return
+			}
+			json.NewEncoder(writer).Encode(map[string]interface{}{
+				"success": true,
+				"result": map[string]interface{}{
+					"filesWritten": 2,
+				},
+			})
+		case "get_file_history":
+			if args["filePath"] != "profile/profile.json" {
+				http.Error(writer, "unexpected path", http.StatusBadRequest)
+				return
+			}
+			json.NewEncoder(writer).Encode(map[string]interface{}{
+				"success": true,
+				"result": map[string]interface{}{
+					"commits": []map[string]interface{}{
+						{
+							"sha":      "abc123456",
+							"shortSha": "abc1234",
+							"author":   "User",
+							"date":     "2026-12-17 15:00:00 +0530",
+							"message":  "edit: profile/profile.json",
+						},
+					},
+				},
+			})
+		default:
+			http.Error(writer, "unknown tool", http.StatusBadRequest)
+		}
+	}))
+	defer mockServer.Close()
+
+	client := services.NewMCPClient(mockServer.URL, "test-token")
+	batchErr := client.BatchWriteFiles(
+		context.Background(),
+		"job_applications",
+		[]services.MCPBatchFileItem{
+			{Path: "profile/profile.json", Content: "{}"},
+			{Path: "profile/quick_fill.json", Content: "{}"},
+		},
+		"chore: sync profile",
+	)
+	if batchErr != nil {
+		testingContext.Fatalf("BatchWriteFiles failed: %v", batchErr)
+	}
+
+	commits, historyErr := client.GetFileHistory(context.Background(), "job_applications", "profile/profile.json", 5)
+	if historyErr != nil {
+		testingContext.Fatalf("GetFileHistory failed: %v", historyErr)
+	}
+	if len(commits) != 1 || commits[0].SHA != "abc123456" {
+		testingContext.Fatalf("unexpected commits: %+v", commits)
+	}
+}
+
