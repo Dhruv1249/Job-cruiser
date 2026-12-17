@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,5 +159,44 @@ func TestHybridBatchMatchServiceResetPipeline(t *testing.T) {
 
 	if hybridService.IsPipelinePermanentlyStopped() {
 		t.Fatalf("expected hybrid service pipeline to be reset")
+	}
+}
+
+/*
+TestResolveNvidiaBatchTokenBudget verifies default 100k token budget and environment override parsing.
+*/
+func TestResolveNvidiaBatchTokenBudget(t *testing.T) {
+	t.Setenv("NVIDIA_BATCH_TOKEN_BUDGET", "")
+	if got := services.ResolveNvidiaBatchTokenBudget(); got != 100000 {
+		t.Fatalf("expected default budget 100000, got %d", got)
+	}
+
+	t.Setenv("NVIDIA_BATCH_TOKEN_BUDGET", "80000")
+	if got := services.ResolveNvidiaBatchTokenBudget(); got != 80000 {
+		t.Fatalf("expected overridden budget 80000, got %d", got)
+	}
+
+	t.Setenv("NVIDIA_BATCH_TOKEN_BUDGET", "invalid")
+	if got := services.ResolveNvidiaBatchTokenBudget(); got != 100000 {
+		t.Fatalf("expected fallback budget 100000 for invalid input, got %d", got)
+	}
+}
+
+/*
+TestCalculateNvidiaJobBatchTokenBudgetSubtractsPromptOverhead ensures total request tokens remain within the 100k target.
+*/
+func TestCalculateNvidiaJobBatchTokenBudgetSubtractsPromptOverhead(t *testing.T) {
+	t.Setenv("NVIDIA_BATCH_TOKEN_BUDGET", "100000")
+	profiles := []services.UserProfileData{
+		{
+			UserID:        "user-1",
+			ParsedBio:     strings.Repeat("Go backend engineer ", 50),
+			SkillsSummary: "Go, PostgreSQL, Docker",
+		},
+	}
+
+	jobBudget := services.CalculateNvidiaJobBatchTokenBudget(profiles)
+	if jobBudget >= 100000 || jobBudget <= 80000 {
+		t.Fatalf("expected job token budget strictly below 100000 after prompt overhead subtraction, got %d", jobBudget)
 	}
 }

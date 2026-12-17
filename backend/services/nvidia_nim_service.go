@@ -24,12 +24,13 @@ import (
 
 const (
 	defaultNvidiaNimEndpoint        = "https://integrate.api.nvidia.com/v1/chat/completions"
-	defaultNvidiaNimModel           = "deepseek-ai/deepseek-v4-flash-0731"
+	defaultNvidiaNimModel           = "minimaxai/minimax-m3.1-flash"
 	backgroundWorkerBatchSize       = 8
 	backgroundTickerIntervalSeconds = 600
 	maxJobDescriptionLength         = 10000
 	matchScoreMinThreshold          = 30
-	maxTargetTokensPerPrompt        = 250000
+	maxTargetTokensPerPrompt        = 100000
+	minJobBatchTokenBudget          = 1000
 	maxJobsPerBatch                 = 300
 	tokenBucketRatePerMinute        = 30
 	retryBackoffBaseSeconds         = 120
@@ -509,7 +510,7 @@ func (s *NvidiaNimService) EvaluatePendingForAllUsersWithResult(ctx context.Cont
 		return true
 	}
 
-	jobBatches := buildMultiJobTokenBatches(ctx, pendingJobs, maxTargetTokensPerPrompt)
+	jobBatches := buildMultiJobTokenBatches(ctx, pendingJobs, CalculateNvidiaJobBatchTokenBudget(userProfiles))
 	if len(jobBatches) == 0 {
 		return true
 	}
@@ -613,7 +614,7 @@ func (s *NvidiaNimService) EvaluateForSingleUserWithResult(ctx context.Context, 
 		return true
 	}
 
-	jobBatches := buildMultiJobTokenBatches(ctx, unmatchedJobs, maxTargetTokensPerPrompt)
+	jobBatches := buildMultiJobTokenBatches(ctx, unmatchedJobs, CalculateNvidiaJobBatchTokenBudget([]UserProfileData{*profile}))
 	evaluatedJobIDs := make(map[string]bool)
 	var syncMutex sync.Mutex
 	var workerWaitGroup sync.WaitGroup
@@ -931,6 +932,35 @@ func calculateExactSubwordTokens(text string) int {
 		totalTokens += subwords
 	}
 	return totalTokens
+}
+
+/*
+ResolveNvidiaBatchTokenBudget returns the configured total input token budget per NVIDIA NIM batch request, defaulting to 100000.
+*/
+func ResolveNvidiaBatchTokenBudget() int {
+	rawValue := strings.TrimSpace(os.Getenv("NVIDIA_BATCH_TOKEN_BUDGET"))
+	if rawValue == "" {
+		return maxTargetTokensPerPrompt
+	}
+	parsed, err := strconv.Atoi(rawValue)
+	if err != nil || parsed <= 0 {
+		return maxTargetTokensPerPrompt
+	}
+	return parsed
+}
+
+/*
+CalculateNvidiaJobBatchTokenBudget returns the maximum job-snippet token budget per request after reserving tokens for system instructions and candidate profiles.
+*/
+func CalculateNvidiaJobBatchTokenBudget(userProfiles []UserProfileData) int {
+	totalBudget := ResolveNvidiaBatchTokenBudget()
+	basePromptText := buildBatchMatchSystemInstruction(0) + buildBatchMatchUserContent(userProfiles, nil, 0)
+	overheadTokens := calculateExactSubwordTokens(basePromptText)
+	jobBudget := totalBudget - overheadTokens
+	if jobBudget < minJobBatchTokenBudget {
+		return minJobBatchTokenBudget
+	}
+	return jobBudget
 }
 
 func buildMultiJobTokenBatches(ctx context.Context, allJobs []JobSnippetData, targetTokenBudget int) [][]JobSnippetData {
