@@ -122,5 +122,43 @@ void main() {
 
       expect(find.byIcon(Icons.chevron_left), findsOneWidget);
     });
+
+    testWidgets('opens filter dropdown below chip bar without hiding chips and supports currency toggle', (tester) async {
+      const defaultState = JobFilterState();
+      String? selectedDisplayCur;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: JobFilterBar(
+              filterState: defaultState,
+              onFilterChanged: (_) {},
+              onOpenFilterDialog: () {},
+              displayCurrency: 'ORIGINAL',
+              onDisplayCurrencyChanged: (cur) => selectedDisplayCur = cur,
+            ),
+          ),
+        ),
+      );
+
+      final chipRect = tester.getRect(find.text('All Sources'));
+      await tester.tap(find.text('All Sources'));
+      await tester.pumpAndSettle();
+
+      final menuItemRect = tester.getRect(find.text('LinkedIn'));
+      expect(menuItemRect.top, greaterThanOrEqualTo(chipRect.bottom));
+
+      await tester.tap(find.text('LinkedIn'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Currency: Original'));
+      await tester.tap(find.text('Currency: Original'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('INR (₹)'));
+      await tester.pumpAndSettle();
+
+      expect(selectedDisplayCur, equals('INR'));
+    });
   });
 }

@@ -6,6 +6,7 @@ import '../models/job.dart';
 import '../services/api_service.dart';
 import '../preferences.dart' as preferences_page;
 import '../screens/tailored_documents_screen.dart';
+import '../utils/currency_converter.dart';
 import 'company_logo_avatar.dart';
 import 'job_description_renderer.dart';
 
@@ -19,6 +20,8 @@ class JobDetailPanel extends StatefulWidget {
     this.showBackButton = false,
     this.onBackPressed,
     this.isAdmin,
+    this.fxRates = const {},
+    this.initialDisplayCurrency = 'ORIGINAL',
   });
 
   final MatchedJob job;
@@ -27,6 +30,8 @@ class JobDetailPanel extends StatefulWidget {
   final bool showBackButton;
   final VoidCallback? onBackPressed;
   final bool? isAdmin;
+  final Map<String, double> fxRates;
+  final String initialDisplayCurrency;
 
   @override
   State<JobDetailPanel> createState() => _JobDetailPanelState();
@@ -39,6 +44,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   late String _currentStatus;
   late bool _hasTailoredDocs;
   late bool _isAdmin;
+  late Map<String, double> _fxRates;
+  late String _displayCurrency;
 
   @override
   void initState() {
@@ -46,8 +53,15 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     _currentStatus = widget.job.applicationStatus;
     _hasTailoredDocs = widget.job.hasTailoredDocs;
     _isAdmin = widget.isAdmin ?? ApiService.isMasterAdmin;
+    _fxRates = widget.fxRates.isNotEmpty
+        ? Map<String, double>.from(widget.fxRates)
+        : Map<String, double>.from(CurrencyConverter.defaultFallbackRates);
+    _displayCurrency = widget.initialDisplayCurrency;
     if (widget.isAdmin == null && !_isAdmin) {
       _loadAdminStatus();
+    }
+    if (widget.fxRates.isEmpty && widget.job.salaryText.isNotEmpty) {
+      _loadFXRates();
     }
     if (widget.job.jobId.isNotEmpty) {
       _apiService.markJobAsViewed(widget.job.jobId);
@@ -60,12 +74,26 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     if (widget.isAdmin != null) {
       _isAdmin = widget.isAdmin!;
     }
+    if (widget.fxRates.isNotEmpty) {
+      _fxRates = Map<String, double>.from(widget.fxRates);
+    }
+    if (oldWidget.initialDisplayCurrency != widget.initialDisplayCurrency) {
+      _displayCurrency = widget.initialDisplayCurrency;
+    }
     if (oldWidget.job.jobId != widget.job.jobId) {
       _currentStatus = widget.job.applicationStatus;
       _hasTailoredDocs = widget.job.hasTailoredDocs;
+      _displayCurrency = widget.initialDisplayCurrency;
       if (widget.job.jobId.isNotEmpty) {
         _apiService.markJobAsViewed(widget.job.jobId);
       }
+    }
+  }
+
+  Future<void> _loadFXRates() async {
+    final rates = await _apiService.fetchCurrencyRates();
+    if (mounted && rates.isNotEmpty) {
+      setState(() => _fxRates = rates);
     }
   }
 
@@ -601,13 +629,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                 ),
               if (widget.job.seniority.isNotEmpty && widget.job.seniority != widget.job.employmentTypeDisplay)
                 _buildBadge(Icons.workspace_premium_outlined, widget.job.seniority),
-              if (widget.job.salaryText.isNotEmpty)
-                _buildBadge(
-                  Icons.payments_outlined,
-                  widget.job.salaryText,
-                  color: AppColors.matchGreen,
-                  isPill: true,
-                ),
+              if (widget.job.salaryText.isNotEmpty) _buildInteractiveSalaryBadge(),
               if (widget.job.scrapedAgoText.isNotEmpty)
                 _buildBadge(Icons.schedule_outlined, 'Scraped ${widget.job.scrapedAgoText}'),
               if (widget.job.source.isNotEmpty)
@@ -676,6 +698,131 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildInteractiveSalaryBadge() {
+    final result = widget.job.formattedSalaryIn(_displayCurrency, _fxRates);
+    if (result.text.isEmpty) return const SizedBox.shrink();
+
+    final origCode = widget.job.currency.toUpperCase().trim().isEmpty ? 'USD' : widget.job.currency.toUpperCase().trim();
+    final nextQuick = CurrencyConverter.nextQuickToggleCurrency(
+      currentDisplayCurrency: _displayCurrency,
+      jobOriginalCurrency: origCode,
+    );
+    final quickLabel = nextQuick == 'ORIGINAL' ? 'Orig ($origCode)' : nextQuick;
+    final currencies = CurrencyConverter.availableCurrencies(_fxRates);
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message: result.isConverted
+              ? 'Original: ${result.originalText} — Tap to switch currency'
+              : 'Tap to convert to $quickLabel',
+          child: InkWell(
+            onTap: () {
+              setState(() => _displayCurrency = nextQuick);
+            },
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.matchGreen.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: AppColors.matchGreen.withValues(alpha: 0.25)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.payments_outlined, size: 13, color: AppColors.matchGreen),
+                  const SizedBox(width: 4),
+                  Text(
+                    result.text,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.matchGreen,
+                    ),
+                  ),
+                  if (result.isConverted) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      '(Orig: ${result.originalText})',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+        InkWell(
+          onTap: () => setState(() => _displayCurrency = nextQuick),
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: AppColors.outlineVariant),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.currency_exchange, size: 11, color: AppColors.primary),
+                const SizedBox(width: 3),
+                Text(
+                  quickLabel,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'Pick any currency',
+          position: PopupMenuPosition.under,
+          offset: const Offset(0, 6),
+          color: AppColors.surfaceContainerLowest,
+          surfaceTintColor: Colors.transparent,
+          elevation: 6,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          onSelected: (selected) => setState(() => _displayCurrency = selected),
+          itemBuilder: (context) => [
+            PopupMenuItem(
+              value: 'ORIGINAL',
+              child: Text('Original ($origCode)'),
+            ),
+            const PopupMenuDivider(),
+            ...currencies.map(
+              (code) => PopupMenuItem(
+                value: code,
+                child: Text('$code (${CurrencyConverter.currencySymbol(code).trim()})'),
+              ),
+            ),
+          ],
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: AppColors.outlineVariant),
+            ),
+            child: const Icon(Icons.arrow_drop_down, size: 15, color: AppColors.onSurfaceVariant),
+          ),
+        ),
+      ],
     );
   }
 

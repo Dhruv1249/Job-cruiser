@@ -270,6 +270,60 @@ void main() {
       expect(find.byIcon(Icons.badge_outlined), findsOneWidget);
     });
 
+    testWidgets('converts salary currency with one click on JobDetailPanel', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const internPpoJob = MatchedJob(
+        jobId: 'job-widget-fx-1',
+        title: 'Backend Intern with PPO',
+        company: 'Groww',
+        location: 'Bengaluru, India',
+        isRemote: false,
+        source: 'lever',
+        url: 'https://example.com/groww-fx',
+        postedDate: '2026-09-25',
+        seniority: 'Intern',
+        summary: 'Internship with full-time PPO conversion.',
+        matchScore: 94,
+        matchReasoning: 'Excellent Go match.',
+        techStack: ['Go', 'PostgreSQL'],
+        isMatched: true,
+        salaryMin: 42500,
+        salaryMax: 42500,
+        currency: 'INR',
+        salaryPeriod: 'monthly',
+        employmentType: 'intern_ppo',
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: JobDetailPanel(
+              job: internPpoJob,
+              fxRates: {'USD': 1.0, 'INR': 85.0},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('₹42.5k/mo'), findsOneWidget);
+      expect(find.text('USD'), findsOneWidget);
+
+      await tester.tap(find.text('USD'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('≈ \$500/mo'), findsOneWidget);
+      expect(find.text('(Orig: ₹42.5k/mo)'), findsOneWidget);
+      expect(find.text('Orig (INR)'), findsOneWidget);
+
+      await tester.tap(find.text('Orig (INR)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('₹42.5k/mo'), findsOneWidget);
+    });
+
     testWidgets('hides salary badge when salary is null or unpaid', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1024, 768));
       addTearDown(() => tester.binding.setSurfaceSize(null));

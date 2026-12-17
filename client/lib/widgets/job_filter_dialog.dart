@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../models/job_filter_state.dart';
+import '../services/api_service.dart';
+import '../utils/currency_converter.dart';
 
 /// Interactive modal dialog and bottom sheet allowing deep customization of all job filter and sorting dimensions.
 class JobFilterDialog extends StatefulWidget {
@@ -8,16 +10,19 @@ class JobFilterDialog extends StatefulWidget {
     super.key,
     required this.initialFilterState,
     required this.onApply,
+    this.fxRates = const {},
   });
 
   final JobFilterState initialFilterState;
   final ValueChanged<JobFilterState> onApply;
+  final Map<String, double> fxRates;
 
   /// Shows the filter interface adaptively as a modal dialog on wide screens and a bottom sheet on mobile.
   static Future<void> show(
     BuildContext context, {
     required JobFilterState currentState,
     required ValueChanged<JobFilterState> onApply,
+    Map<String, double> fxRates = const {},
   }) async {
     final screenWidth = MediaQuery.of(context).size.width;
     if (screenWidth >= 768) {
@@ -29,6 +34,7 @@ class JobFilterDialog extends StatefulWidget {
             constraints: const BoxConstraints(maxWidth: 580, maxHeight: 720),
             child: JobFilterDialog(
               initialFilterState: currentState,
+              fxRates: fxRates,
               onApply: (updated) {
                 onApply(updated);
                 Navigator.of(dialogContext).pop();
@@ -54,6 +60,7 @@ class JobFilterDialog extends StatefulWidget {
             type: MaterialType.transparency,
             child: JobFilterDialog(
               initialFilterState: currentState,
+              fxRates: fxRates,
               onApply: (updated) {
                 onApply(updated);
                 Navigator.of(sheetContext).pop();
@@ -83,13 +90,16 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
   late Set<String> _selectedWorkModels;
   late Set<String> _selectedEmploymentTypes;
   late Set<String> _selectedSeniorities;
-  late double _salaryMinUSD;
+  late String _salaryCurrency;
+  late String _salaryPeriod;
+  late Map<String, double> _fxRates;
   late bool _salaryDisclosedOnly;
   late int? _maxRequiredYoE;
   late bool _easyApplyOnly;
   late bool _tailoredOnly;
   late bool _criteriaMetOnly;
   late TextEditingController _customTimeController;
+  late TextEditingController _salaryMinController;
 
   final List<int?> _recencyPresets = [null, 6, 12, 24, 48, 72, 168, 336];
 
@@ -110,12 +120,24 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     _selectedWorkModels = Set<String>.from(initial.workModels);
     _selectedEmploymentTypes = Set<String>.from(initial.employmentTypes);
     _selectedSeniorities = Set<String>.from(initial.seniorities);
-    _salaryMinUSD = (initial.salaryMinUSD ?? 0).toDouble().clamp(0.0, 250000.0);
+    _fxRates = widget.fxRates.isNotEmpty
+        ? Map<String, double>.from(widget.fxRates)
+        : Map<String, double>.from(CurrencyConverter.defaultFallbackRates);
+    _salaryCurrency = initial.salaryCurrency.trim().isNotEmpty ? initial.salaryCurrency.toUpperCase() : 'USD';
+    _salaryPeriod = CurrencyConverter.supportedPeriods.contains(initial.salaryPeriod.toLowerCase())
+        ? initial.salaryPeriod.toLowerCase()
+        : 'yearly';
+    final initialSal = initial.salaryMin ?? initial.salaryMinUSD ?? 0;
+    _salaryMinController = TextEditingController(text: initialSal > 0 ? initialSal.toString() : '');
     _salaryDisclosedOnly = initial.salaryDisclosedOnly;
     _maxRequiredYoE = initial.maxRequiredYoE;
     _easyApplyOnly = initial.easyApplyOnly;
     _tailoredOnly = initial.tailoredOnly;
     _criteriaMetOnly = initial.criteriaMetOnly;
+
+    if (widget.fxRates.isEmpty) {
+      _loadFXRates();
+    }
 
     final isPreset = _recencyPresets.contains(_recencyHours);
     final initialText = (!isPreset && _recencyHours != null && _recencyHours! > 0)
@@ -124,9 +146,16 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     _customTimeController = TextEditingController(text: initialText);
   }
 
+  Future<void> _loadFXRates() async {
+    final liveRates = await ApiService().fetchCurrencyRates();
+    if (!mounted || liveRates.isEmpty) return;
+    setState(() => _fxRates = liveRates);
+  }
+
   @override
   void dispose() {
     _customTimeController.dispose();
+    _salaryMinController.dispose();
     super.dispose();
   }
 
@@ -144,7 +173,9 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       _selectedWorkModels.clear();
       _selectedEmploymentTypes.clear();
       _selectedSeniorities.clear();
-      _salaryMinUSD = 0.0;
+      _salaryCurrency = 'USD';
+      _salaryPeriod = 'yearly';
+      _salaryMinController.clear();
       _salaryDisclosedOnly = false;
       _maxRequiredYoE = null;
       _easyApplyOnly = false;
@@ -173,6 +204,17 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       }
     }
 
+    final parsedMin = int.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
+    final cleanSalaryMin = parsedMin > 0 ? parsedMin : null;
+    final convertedUSD = cleanSalaryMin != null
+        ? CurrencyConverter.convertToAnnualUSD(
+            amount: cleanSalaryMin.toDouble(),
+            currency: _salaryCurrency,
+            period: _salaryPeriod,
+            rates: _fxRates,
+          ).round()
+        : null;
+
     final updated = widget.initialFilterState.copyWith(
       matchScope: _matchScope,
       minScore: _minScore.toInt(),
@@ -186,7 +228,10 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       workModels: _selectedWorkModels.toList(),
       employmentTypes: _selectedEmploymentTypes.toList(),
       seniorities: _selectedSeniorities.toList(),
-      salaryMinUSD: () => _salaryMinUSD >= 5000 ? _salaryMinUSD.round() : null,
+      salaryMin: () => cleanSalaryMin,
+      salaryCurrency: _salaryCurrency,
+      salaryPeriod: _salaryPeriod,
+      salaryMinUSD: () => (convertedUSD != null && convertedUSD > 0) ? convertedUSD : null,
       salaryDisclosedOnly: _salaryDisclosedOnly,
       maxRequiredYoE: () => _maxRequiredYoE,
       easyApplyOnly: _easyApplyOnly,
@@ -320,7 +365,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
       {'key': 'score_desc', 'label': 'Match Score (Highest First)', 'icon': Icons.bolt},
       {'key': 'date_desc', 'label': 'Date (Newest Scraped First)', 'icon': Icons.schedule},
       {'key': 'date_asc', 'label': 'Date (Oldest First)', 'icon': Icons.history},
-      {'key': 'salary_desc', 'label': 'Salary (Highest USD Eq.)', 'icon': Icons.attach_money},
+      {'key': 'salary_desc', 'label': 'Salary (Highest Eq.)', 'icon': Icons.attach_money},
       {'key': 'yoe_asc', 'label': 'Lowest Required YoE', 'icon': Icons.school_outlined},
     ];
 
@@ -806,7 +851,86 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     );
   }
 
+  List<Map<String, dynamic>> _quickSalaryPresets() {
+    final period = _salaryPeriod;
+    if (_salaryCurrency == 'INR') {
+      if (period == 'monthly' || period == 'stipend') {
+        return [
+          {'label': '₹15k+', 'amount': 15000},
+          {'label': '₹25k+', 'amount': 25000},
+          {'label': '₹50k+', 'amount': 50000},
+          {'label': '₹1L+', 'amount': 100000},
+        ];
+      }
+      if (period == 'hourly') {
+        return [
+          {'label': '₹500+', 'amount': 500},
+          {'label': '₹1k+', 'amount': 1000},
+          {'label': '₹2k+', 'amount': 2000},
+        ];
+      }
+      if (period == 'weekly' || period == 'daily') {
+        return [
+          {'label': '₹5k+', 'amount': 5000},
+          {'label': '₹15k+', 'amount': 15000},
+          {'label': '₹30k+', 'amount': 30000},
+        ];
+      }
+      return [
+        {'label': '₹5 LPA', 'amount': 500000},
+        {'label': '₹10 LPA', 'amount': 1000000},
+        {'label': '₹15 LPA', 'amount': 1500000},
+        {'label': '₹25 LPA', 'amount': 2500000},
+        {'label': '₹40 LPA', 'amount': 4000000},
+      ];
+    }
+
+    if (period == 'hourly') {
+      return [
+        {'label': '25+/hr', 'amount': 25},
+        {'label': '50+/hr', 'amount': 50},
+        {'label': '75+/hr', 'amount': 75},
+        {'label': '100+/hr', 'amount': 100},
+      ];
+    }
+    if (period == 'monthly' || period == 'stipend') {
+      return [
+        {'label': '2k+/mo', 'amount': 2000},
+        {'label': '5k+/mo', 'amount': 5000},
+        {'label': '8k+/mo', 'amount': 8000},
+        {'label': '12k+/mo', 'amount': 12000},
+      ];
+    }
+    return [
+      {'label': '40k+', 'amount': 40000},
+      {'label': '80k+', 'amount': 80000},
+      {'label': '120k+', 'amount': 120000},
+      {'label': '160k+', 'amount': 160000},
+      {'label': '200k+', 'amount': 200000},
+    ];
+  }
+
   Widget _buildCompensationFilterSelector() {
+    final currencies = CurrencyConverter.availableCurrencies(_fxRates);
+    final selectedCur = currencies.contains(_salaryCurrency) ? _salaryCurrency : currencies.first;
+    final currentAmount = int.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
+    final eqUSD = currentAmount > 0
+        ? CurrencyConverter.convertToAnnualUSD(
+            amount: currentAmount.toDouble(),
+            currency: selectedCur,
+            period: _salaryPeriod,
+            rates: _fxRates,
+          ).round()
+        : 0;
+    final eqINR = currentAmount > 0
+        ? CurrencyConverter.convertAmount(
+            amount: CurrencyConverter.annualizeAmount(currentAmount.toDouble(), _salaryPeriod),
+            fromCurrency: selectedCur,
+            toCurrency: 'INR',
+            rates: _fxRates,
+          ).round()
+        : 0;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -817,23 +941,115 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
           value: _salaryDisclosedOnly,
           onChanged: (val) => setState(() => _salaryDisclosedOnly = val),
         ),
+        const SizedBox(height: 6),
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Minimum Annual Salary (USD Eq.)', style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant)),
-            Text(
-              _salaryMinUSD < 5000 ? 'Any' : '\$${(_salaryMinUSD / 1000).round()}k+ USD/yr',
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.primary),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: selectedCur,
+                decoration: const InputDecoration(
+                  labelText: 'Filter Currency',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: currencies
+                    .map((code) => DropdownMenuItem(value: code, child: Text(code)))
+                    .toList(),
+                onChanged: (newCur) {
+                  if (newCur == null || newCur == _salaryCurrency) return;
+                  final prevAmount = double.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
+                  setState(() {
+                    if (prevAmount > 0) {
+                      final converted = CurrencyConverter.convertAmount(
+                        amount: prevAmount,
+                        fromCurrency: _salaryCurrency,
+                        toCurrency: newCur,
+                        rates: _fxRates,
+                      ).round();
+                      _salaryMinController.text = converted > 0 ? converted.toString() : '';
+                    }
+                    _salaryCurrency = newCur;
+                  });
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: _salaryPeriod,
+                decoration: const InputDecoration(
+                  labelText: 'Period',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: CurrencyConverter.supportedPeriods
+                    .map((p) => DropdownMenuItem(value: p, child: Text(CurrencyConverter.periodLabel(p))))
+                    .toList(),
+                onChanged: (newPeriod) {
+                  if (newPeriod == null || newPeriod == _salaryPeriod) return;
+                  final prevAmount = double.tryParse(_salaryMinController.text.replaceAll(',', '').trim()) ?? 0;
+                  setState(() {
+                    if (prevAmount > 0) {
+                      final annual = CurrencyConverter.annualizeAmount(prevAmount, _salaryPeriod);
+                      final rescaled = CurrencyConverter.deannualizeAmount(annual, newPeriod).round();
+                      _salaryMinController.text = rescaled > 0 ? rescaled.toString() : '';
+                    }
+                    _salaryPeriod = newPeriod;
+                  });
+                },
+              ),
             ),
           ],
         ),
-        Slider(
-          value: _salaryMinUSD,
-          min: 0,
-          max: 250000,
-          divisions: 50,
-          onChanged: (val) => setState(() => _salaryMinUSD = val),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _salaryMinController,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: 'Minimum Amount ($selectedCur / ${CurrencyConverter.periodLabel(_salaryPeriod)})',
+            hintText: selectedCur == 'INR' && _salaryPeriod == 'yearly' ? 'e.g. 1200000 (12 LPA)' : 'e.g. 80000 (leave blank for Any)',
+            border: const OutlineInputBorder(),
+            isDense: true,
+            suffixIcon: _salaryMinController.text.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(Icons.clear, size: 16),
+                    onPressed: () => setState(() => _salaryMinController.clear()),
+                  )
+                : null,
+          ),
+          onChanged: (_) => setState(() {}),
         ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: _quickSalaryPresets().map((preset) {
+            final presetAmt = preset['amount'] as int;
+            final isSelected = currentAmount == presetAmt;
+            return ChoiceChip(
+              label: Text(preset['label'] as String, style: const TextStyle(fontSize: 11.5)),
+              selected: isSelected,
+              onSelected: (selected) {
+                setState(() {
+                  if (selected) {
+                    _salaryMinController.text = presetAmt.toString();
+                  } else {
+                    _salaryMinController.clear();
+                  }
+                });
+              },
+            );
+          }).toList(),
+        ),
+        if (currentAmount > 0) ...[
+          const SizedBox(height: 8),
+          Text(
+            selectedCur == 'INR'
+                ? 'Live FX Filter: ${CurrencyConverter.formatCompensation(minAmount: currentAmount, maxAmount: currentAmount, currency: selectedCur, period: _salaryPeriod)} (≈ \$${(eqUSD / 1000).toStringAsFixed(1)}k USD/yr)'
+                : 'Live FX Filter: ${CurrencyConverter.formatCompensation(minAmount: currentAmount, maxAmount: currentAmount, currency: selectedCur, period: _salaryPeriod)} (≈ \$${(eqUSD / 1000).toStringAsFixed(1)}k USD/yr · ${CurrencyConverter.formatCompensation(minAmount: eqINR, maxAmount: eqINR, currency: 'INR', period: 'yearly')})',
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.primary),
+          ),
+        ],
       ],
     );
   }

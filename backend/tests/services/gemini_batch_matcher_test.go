@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -525,5 +526,30 @@ func TestGeminiBatchMatchParsingNotificationCriteriaAndSalary(t *testing.T) {
 	}
 	if fourthItem.SalaryPeriod != nil {
 		t.Fatalf("expected item 3 salary_period to be nil for unpaid job, got %v", *fourthItem.SalaryPeriod)
+	}
+}
+
+/*
+TestAIMatcherStrictTwoDayCutoffAndOriginalCurrencyPrompt verifies matcher queries cap jobs at 2 days and prompt forbids currency conversion.
+*/
+func TestAIMatcherStrictTwoDayCutoffAndOriginalCurrencyPrompt(t *testing.T) {
+	recentSQL := services.RecentUnevaluatedJobsSQLForTest()
+	unmatchedSQL := services.UnmatchedJobsForSingleUserSQLForTest()
+
+	for _, sqlStmt := range []string{recentSQL, unmatchedSQL} {
+		if !strings.Contains(sqlStmt, "INTERVAL '2 days'") {
+			t.Fatalf("expected strict 2-day cutoff in matcher SQL query, got:\n%s", sqlStmt)
+		}
+		if strings.Contains(sqlStmt, "INTERVAL '14 days'") {
+			t.Fatalf("unexpected 14-day window still present in matcher SQL query:\n%s", sqlStmt)
+		}
+	}
+
+	instruction := services.BuildBatchMatchSystemInstructionForTest(2)
+	if !strings.Contains(instruction, "NEVER convert") {
+		t.Fatalf("expected explicit instruction forbidding currency conversion in extracted salary fields")
+	}
+	if !strings.Contains(instruction, `"daily"`) || !strings.Contains(instruction, `"stipend"`) || !strings.Contains(instruction, `"hourly"`) || !strings.Contains(instruction, `"monthly"`) || !strings.Contains(instruction, `"yearly"`) {
+		t.Fatalf("expected all supported salary periods in AI system instruction")
 	}
 }

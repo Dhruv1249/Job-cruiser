@@ -281,6 +281,9 @@ class ApiService {
     List<String> workModels = const [],
     List<String> employmentTypes = const [],
     List<String> seniorities = const [],
+    int? salaryMin,
+    String salaryCurrency = 'USD',
+    String salaryPeriod = 'yearly',
     int? salaryMinUSD,
     bool salaryDisclosedOnly = false,
     int? maxRequiredYoE,
@@ -326,7 +329,11 @@ class ApiService {
       if (seniorities.isNotEmpty) {
         queryParams['seniorities'] = seniorities.join(',');
       }
-      if (salaryMinUSD != null && salaryMinUSD > 0) {
+      if (salaryMin != null && salaryMin > 0) {
+        queryParams['salary_min'] = salaryMin;
+        queryParams['salary_currency'] = salaryCurrency.toUpperCase();
+        queryParams['salary_period'] = salaryPeriod.toLowerCase();
+      } else if (salaryMinUSD != null && salaryMinUSD > 0) {
         queryParams['salary_min_usd'] = salaryMinUSD;
       }
       if (salaryDisclosedOnly) {
@@ -681,17 +688,6 @@ class ApiService {
     } catch (e) {
       _logger.e(e);
       return {'USD': 1.0, 'INR': 85.0, 'EUR': 0.92, 'GBP': 0.79};
-    }
-  }
-
-  /// Clears existing matches for the calling user and schedules background re-evaluation.
-  Future<bool> resetUserMatches() async {
-    try {
-      final response = await _dio.post('/user/reset-matches');
-      return response.statusCode == 200;
-    } catch (e) {
-      _logger.e(e);
-      return false;
     }
   }
 

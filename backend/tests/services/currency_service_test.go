@@ -41,6 +41,21 @@ func TestNormalizeAnnualSalaryToUSD(t *testing.T) {
 	if hourlyUSD != 104000 {
 		t.Fatalf("expected $50/hr -> 104000 USD/yr, got %d", hourlyUSD)
 	}
+
+	dailyUSD := services.NormalizeAnnualSalaryToUSD(400, "USD", "daily", rates)
+	if dailyUSD != 104000 {
+		t.Fatalf("expected $400/day -> 104000 USD/yr, got %d", dailyUSD)
+	}
+
+	weeklyINRUSD := services.NormalizeAnnualSalaryToUSD(85000, "INR", "weekly", rates)
+	if weeklyINRUSD != 52000 {
+		t.Fatalf("expected 85000 INR/week -> 52000 USD/yr, got %d", weeklyINRUSD)
+	}
+
+	stipendINRUSD := services.NormalizeAnnualSalaryToUSD(42500, "INR", "stipend", rates)
+	if stipendINRUSD != 6000 {
+		t.Fatalf("expected 42500 INR/month stipend -> 6000 USD/yr, got %d", stipendINRUSD)
+	}
 }
 
 /*

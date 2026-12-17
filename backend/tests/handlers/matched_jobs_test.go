@@ -298,13 +298,13 @@ func TestBuildMatchedJobsSQLATSFilters(t *testing.T) {
 	requiredFragments := []string{
 		"LOWER(COALESCE(j.work_model",
 		"LOWER(COALESCE(j.employment_type, j.job_type, ''))",
+		"LEFT JOIN currency_exchange_rates fx",
 		"j.salary_min_usd",
 		"j.salary_max_usd",
 		"j.inferred_required_yoe",
 		"j.is_easy_apply = true",
 		"resume_versions",
 		"COALESCE(ujm.notification_criteria_met, false) = true",
-		"COALESCE(j.salary_max_usd, j.salary_min_usd, j.salary_max, j.salary_min, 0) DESC",
 	}
 	for _, fragment := range requiredFragments {
 		if !strings.Contains(sqlQuery, fragment) {
@@ -313,5 +313,43 @@ func TestBuildMatchedJobsSQLATSFilters(t *testing.T) {
 	}
 	if len(args) < 6 {
 		t.Errorf("expected bound SQL arguments for ATS filters, got %d", len(args))
+	}
+}
+
+/*
+TestBuildMatchedJobsSQLOnTheFlyFXConversion verifies any-currency salary filtering computes annualized USD via live exchange rates.
+*/
+func TestBuildMatchedJobsSQLOnTheFlyFXConversion(t *testing.T) {
+	sqlQuery, args := handlers.BuildMatchedJobsSQL(handlers.MatchedJobsQueryOptions{
+		UserID:         "user-uuid-inr",
+		MaxScore:       100,
+		SalaryMin:      1700000,
+		SalaryCurrency: "INR",
+		SalaryPeriod:   "yearly",
+		CurrencyRates: map[string]float64{
+			"USD": 1.0,
+			"INR": 85.0,
+		},
+		SortBy: "salary_desc",
+		Limit:  20,
+		Offset: 0,
+	})
+
+	if !strings.Contains(sqlQuery, "LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))") {
+		t.Fatalf("expected live FX table join in SQL query:\n%s", sqlQuery)
+	}
+	if !strings.Contains(sqlQuery, "COALESCE(fx.rate_from_usd, 1.0)") && !strings.Contains(sqlQuery, "fx.rate_from_usd") {
+		t.Fatalf("expected live FX rate divisor expression in SQL query:\n%s", sqlQuery)
+	}
+
+	foundConvertedUSD := false
+	for _, arg := range args {
+		if intVal, ok := arg.(int); ok && intVal == 20000 {
+			foundConvertedUSD = true
+			break
+		}
+	}
+	if !foundConvertedUSD {
+		t.Fatalf("expected 1700000 INR/yearly at 85 INR/USD to bind 20000 USD filter threshold, args=%v", args)
 	}
 }

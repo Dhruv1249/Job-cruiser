@@ -90,7 +90,11 @@ type MatchedJobsQueryOptions struct {
 	WorkModels          []string
 	EmploymentTypes     []string
 	Seniorities         []string
+	SalaryMin           int
+	SalaryCurrency      string
+	SalaryPeriod        string
 	SalaryMinUSD        int
+	CurrencyRates       map[string]float64
 	SalaryDisclosedOnly bool
 	MaxRequiredYoE      int
 	EasyApplyOnly       bool
@@ -98,6 +102,39 @@ type MatchedJobsQueryOptions struct {
 	CriteriaMetOnly     bool
 	Limit               int
 	Offset              int
+}
+
+func liveAnnualizedSalarySQLExpr(preferMax bool) string {
+	usdCol := "COALESCE(NULLIF(j.salary_max_usd, 0), NULLIF(j.salary_min_usd, 0))"
+	rawCol := "COALESCE(NULLIF(j.salary_max, 0), NULLIF(j.salary_min, 0), 0)"
+	if !preferMax {
+		usdCol = "NULLIF(j.salary_min_usd, 0)"
+		rawCol = "COALESCE(NULLIF(j.salary_min, 0), NULLIF(j.salary_max, 0), 0)"
+	}
+	return fmt.Sprintf(`COALESCE(
+		%s,
+		CASE WHEN %s > 0 THEN
+			ROUND(
+				(%s)::numeric
+				* (CASE LOWER(COALESCE(j.salary_period, 'yearly'))
+					WHEN 'hourly' THEN 2080.0
+					WHEN 'hour' THEN 2080.0
+					WHEN 'hr' THEN 2080.0
+					WHEN 'daily' THEN 260.0
+					WHEN 'day' THEN 260.0
+					WHEN 'weekly' THEN 52.0
+					WHEN 'week' THEN 52.0
+					WHEN 'wk' THEN 52.0
+					WHEN 'monthly' THEN 12.0
+					WHEN 'month' THEN 12.0
+					WHEN 'mo' THEN 12.0
+					WHEN 'stipend' THEN 12.0
+					ELSE 1.0
+				END)
+				/ COALESCE(NULLIF(fx.rate_from_usd, 0), 1.0)::numeric
+			)::int
+		ELSE 0 END
+	)`, usdCol, rawCol, rawCol)
 }
 
 /*
@@ -192,12 +229,17 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 		}
 	}
 
+	annualizedMaxUSDExpr := liveAnnualizedSalarySQLExpr(true)
 	if opts.SalaryDisclosedOnly {
-		conditions = append(conditions, "(COALESCE(j.salary_min_usd, j.salary_min, j.salary_max, 0) > 0)")
+		conditions = append(conditions, "(COALESCE(j.salary_min_usd, j.salary_max_usd, j.salary_min, j.salary_max, 0) > 0)")
 	}
-	if opts.SalaryMinUSD > 0 {
-		args = append(args, opts.SalaryMinUSD)
-		conditions = append(conditions, fmt.Sprintf("COALESCE(j.salary_max_usd, j.salary_min_usd, 0) >= $%d", len(args)))
+	effectiveSalaryMinUSD := opts.SalaryMinUSD
+	if opts.SalaryMin > 0 {
+		effectiveSalaryMinUSD = services.NormalizeAnnualSalaryToUSD(opts.SalaryMin, opts.SalaryCurrency, opts.SalaryPeriod, opts.CurrencyRates)
+	}
+	if effectiveSalaryMinUSD > 0 {
+		args = append(args, effectiveSalaryMinUSD)
+		conditions = append(conditions, fmt.Sprintf("%s >= $%d", annualizedMaxUSDExpr, len(args)))
 	}
 	if opts.MaxRequiredYoE > 0 {
 		args = append(args, opts.MaxRequiredYoE)
@@ -296,8 +338,8 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 			innerOrderBy = "ORDER BY j.scraped_at ASC"
 			outerOrderBy = "ORDER BY pj.scraped_at_raw ASC"
 		case "salary_desc":
-			innerOrderBy = "ORDER BY COALESCE(j.salary_max_usd, j.salary_min_usd, j.salary_max, j.salary_min, 0) DESC, j.scraped_at DESC"
-			outerOrderBy = "ORDER BY COALESCE(j.salary_max_usd, j.salary_min_usd, j.salary_max, j.salary_min, 0) DESC, pj.scraped_at_raw DESC"
+			innerOrderBy = fmt.Sprintf("ORDER BY %s DESC, j.scraped_at DESC", annualizedMaxUSDExpr)
+			outerOrderBy = "ORDER BY pj.annualized_salary_usd DESC, pj.scraped_at_raw DESC"
 		case "yoe_asc":
 			innerOrderBy = "ORDER BY COALESCE(j.inferred_required_yoe, 99) ASC, COALESCE(ujm.match_score, 0) DESC, j.scraped_at DESC"
 			outerOrderBy = "ORDER BY COALESCE(pj.inferred_required_yoe, 99) ASC, pj.match_score DESC, pj.scraped_at_raw DESC"
@@ -331,11 +373,13 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 				ujv.viewed_at AS viewed_at_raw,
 				COALESCE(app.status, 'unapplied') AS application_status,
 				j.inferred_required_yoe AS inferred_required_yoe,
+				%s AS annualized_salary_usd,
 				%s
 			%s
 			LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
 			LEFT JOIN user_job_views ujv ON ujv.user_id = $1 AND ujv.job_id = j.id
 			LEFT JOIN applications app ON app.user_id = $1 AND app.job_id = j.id
+			LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
 			%s
 			%s
 			LIMIT %s OFFSET %s
@@ -380,7 +424,7 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
 		LEFT JOIN companies comp ON j.company_id = comp.id
 		%s;
-	`, ctePrefix, searchRankSelect, fromClause, whereClause, innerOrderBy, limitParamIndex, offsetParamIndex, rawDescSelection, outerOrderBy)
+	`, ctePrefix, annualizedMaxUSDExpr, searchRankSelect, fromClause, whereClause, innerOrderBy, limitParamIndex, offsetParamIndex, rawDescSelection, outerOrderBy)
 
 	return query, args
 }
@@ -443,6 +487,25 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 	if salErr != nil || salaryMinUSD < 0 {
 		salaryMinUSD = 0
 	}
+	salaryMinParam := c.DefaultQuery("salary_min", "0")
+	salaryMinVal, salMinErr := strconv.Atoi(salaryMinParam)
+	if salMinErr != nil || salaryMinVal < 0 {
+		salaryMinVal = 0
+	}
+	salaryCurrencyParam := strings.ToUpper(strings.TrimSpace(c.DefaultQuery("salary_currency", "USD")))
+	if salaryCurrencyParam == "" {
+		salaryCurrencyParam = "USD"
+	}
+	salaryPeriodParam := strings.ToLower(strings.TrimSpace(c.DefaultQuery("salary_period", "yearly")))
+	if salaryPeriodParam == "" {
+		salaryPeriodParam = "yearly"
+	}
+
+	var fxRates map[string]float64
+	if h.DB != nil {
+		fxSvc := services.NewCurrencyService(h.DB, "")
+		fxRates = fxSvc.GetRates(c.Request.Context())
+	}
 
 	parseCSVList := func(raw string) []string {
 		if strings.TrimSpace(raw) == "" {
@@ -478,7 +541,11 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 		WorkModels:          parseCSVList(c.DefaultQuery("work_models", "")),
 		EmploymentTypes:     parseCSVList(c.DefaultQuery("employment_types", "")),
 		Seniorities:         parseCSVList(c.DefaultQuery("seniorities", "")),
+		SalaryMin:           salaryMinVal,
+		SalaryCurrency:      salaryCurrencyParam,
+		SalaryPeriod:        salaryPeriodParam,
 		SalaryMinUSD:        salaryMinUSD,
+		CurrencyRates:       fxRates,
 		SalaryDisclosedOnly: c.DefaultQuery("salary_disclosed_only", "false") == "true",
 		MaxRequiredYoE:      maxYoe,
 		EasyApplyOnly:       c.DefaultQuery("easy_apply_only", "false") == "true",
@@ -550,6 +617,7 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 				job.SalaryMax = salMax
 			}
 		}
+		populateJobUSDSalariesOnTheFly(&job, fxRates)
 
 		matchedJobs = append(matchedJobs, job)
 	}
@@ -583,7 +651,7 @@ func (h *MatchedJobsHandler) GetMatchStatus(c *gin.Context) {
 		SELECT COUNT(*) 
 		FROM jobs 
 		WHERE ai_evaluated = false 
-		  AND scraped_at >= NOW() - INTERVAL '14 days';
+		  AND scraped_at >= NOW() - INTERVAL '2 days';
 	`
 	queryError := h.DB.QueryRow(c.Request.Context(), query).Scan(&count)
 
@@ -681,16 +749,17 @@ func (h *MatchedJobsHandler) GetMatchedJobsStats(c *gin.Context) {
 				COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = ujm.job_id AND rv.status != 'failed'))::int,
 				COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int,
 				COUNT(*) FILTER (WHERE COALESCE(j.is_easy_apply, false) = true)::int,
-				COUNT(*) FILTER (WHERE COALESCE(j.salary_min_usd, j.salary_min, j.salary_max, 0) > 0)::int,
+				COUNT(*) FILTER (WHERE COALESCE(j.salary_min_usd, j.salary_max_usd, j.salary_min, j.salary_max, 0) > 0)::int,
 				COUNT(*) FILTER (WHERE COALESCE(ujm.notification_criteria_met, true) = true)::int,
-				COALESCE(MIN(j.salary_min_usd) FILTER (WHERE j.salary_min_usd > 0), 0)::int,
-				COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY j.salary_min_usd) FILTER (WHERE j.salary_min_usd > 0), 0)::int,
-				COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY COALESCE(j.salary_max_usd, j.salary_min_usd)) FILTER (WHERE COALESCE(j.salary_max_usd, j.salary_min_usd) > 0), 0)::int,
-				COALESCE(MAX(COALESCE(j.salary_max_usd, j.salary_min_usd)) FILTER (WHERE COALESCE(j.salary_max_usd, j.salary_min_usd) > 0), 0)::int
+				COALESCE(MIN(` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0), 0)::int,
+				COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0), 0)::int,
+				COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY ` + liveAnnualizedSalarySQLExpr(true) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(true) + ` > 0), 0)::int,
+				COALESCE(MAX(` + liveAnnualizedSalarySQLExpr(true) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(true) + ` > 0), 0)::int
 			FROM user_job_matches ujm
 			JOIN jobs j ON j.id = ujm.job_id
 			LEFT JOIN user_job_views ujv ON ujv.user_id = ujm.user_id AND ujv.job_id = ujm.job_id
 			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+			LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
 			WHERE ujm.user_id = $1
 			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval;
 		`, userIDStr, strconv.Itoa(daysParam)).Scan(
@@ -709,9 +778,10 @@ func (h *MatchedJobsHandler) GetMatchedJobsStats(c *gin.Context) {
 			       COUNT(*)::int,
 			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
 			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
-			       COALESCE(ROUND(AVG(j.salary_min_usd) FILTER (WHERE j.salary_min_usd > 0)), 0)::int
+			       COALESCE(ROUND(AVG(` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0)), 0)::int
 			FROM user_job_matches ujm
 			JOIN jobs j ON j.id = ujm.job_id
+			LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
 			WHERE ujm.user_id = $1
 			  AND COALESCE(ujm.is_dismissed, false) = false
 			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
@@ -1092,6 +1162,36 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 	if job.TechStack == nil {
 		job.TechStack = []string{}
 	}
+	if h.DB != nil {
+		fxRates := services.NewCurrencyService(h.DB, "").GetRates(c.Request.Context())
+		populateJobUSDSalariesOnTheFly(&job, fxRates)
+	}
 
 	c.JSON(http.StatusOK, gin.H{"data": job})
+}
+
+func populateJobUSDSalariesOnTheFly(job *MatchedJobResponse, fxRates map[string]float64) {
+	if job == nil {
+		return
+	}
+	period := "yearly"
+	if job.SalaryPeriod != nil && strings.TrimSpace(*job.SalaryPeriod) != "" {
+		period = strings.TrimSpace(*job.SalaryPeriod)
+	}
+	currency := strings.TrimSpace(job.Currency)
+	if currency == "" {
+		currency = "USD"
+	}
+	if job.SalaryMin != nil && *job.SalaryMin > 0 && (job.SalaryMinUSD == nil || *job.SalaryMinUSD <= 0) {
+		usd := services.NormalizeAnnualSalaryToUSD(*job.SalaryMin, currency, period, fxRates)
+		if usd > 0 {
+			job.SalaryMinUSD = &usd
+		}
+	}
+	if job.SalaryMax != nil && *job.SalaryMax > 0 && (job.SalaryMaxUSD == nil || *job.SalaryMaxUSD <= 0) {
+		usd := services.NormalizeAnnualSalaryToUSD(*job.SalaryMax, currency, period, fxRates)
+		if usd > 0 {
+			job.SalaryMaxUSD = &usd
+		}
+	}
 }

@@ -17,6 +17,7 @@ import 'models/job_filter_state.dart';
 import 'services/api_service.dart';
 import 'services/fcm_service.dart';
 import 'services/update_checker_service.dart';
+import 'utils/currency_converter.dart';
 import 'widgets/company_logo_avatar.dart';
 import 'widgets/notifications_sheet.dart';
 import 'screens/tailored_documents_screen.dart' show TailoredDocumentsScreen;
@@ -113,6 +114,12 @@ class MyApp extends StatelessWidget {
           surface: AppColors.surface,
           primary: AppColors.primary,
           onSurfaceVariant: AppColors.onSurfaceVariant,
+        ),
+        popupMenuTheme: PopupMenuThemeData(
+          color: AppColors.surfaceContainerLowest,
+          surfaceTintColor: Colors.transparent,
+          elevation: 6,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
         navigationBarTheme: NavigationBarThemeData(
           backgroundColor: AppColors.surface,
@@ -524,6 +531,9 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   PendingUpdate? _pendingUpdate;
   bool _updateBannerDismissed = false;
   bool _isAdmin = ApiService.isMasterAdmin;
+  Map<String, double> _fxRates = Map<String, double>.from(CurrencyConverter.defaultFallbackRates);
+  String _displayCurrency = 'ORIGINAL';
+  final Map<String, String> _perJobCurrencyOverride = {};
 
   @override
   void initState() {
@@ -576,6 +586,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       _filterState = savedFilters;
       _searchController.text = savedFilters.searchQuery;
     });
+
+    final loadedRates = await _apiService.fetchCurrencyRates();
+    if (mounted && loadedRates.isNotEmpty) {
+      setState(() => _fxRates = loadedRates);
+    }
 
     await _loadMatchedJobs();
     await _loadUnreadNotificationsCount();
@@ -680,7 +695,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       workModels: _filterState.workModels,
       employmentTypes: _filterState.employmentTypes,
       seniorities: _filterState.seniorities,
-      salaryMinUSD: _filterState.salaryMinUSD,
+      salaryMin: _filterState.salaryMin,
+      salaryCurrency: _filterState.salaryCurrency,
+      salaryPeriod: _filterState.salaryPeriod,
+      salaryMinUSD: _filterState.effectiveSalaryMinUSD(_fxRates),
       salaryDisclosedOnly: _filterState.salaryDisclosedOnly,
       maxRequiredYoE: _filterState.maxRequiredYoE,
       easyApplyOnly: _filterState.easyApplyOnly,
@@ -741,7 +759,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       workModels: _filterState.workModels,
       employmentTypes: _filterState.employmentTypes,
       seniorities: _filterState.seniorities,
-      salaryMinUSD: _filterState.salaryMinUSD,
+      salaryMin: _filterState.salaryMin,
+      salaryCurrency: _filterState.salaryCurrency,
+      salaryPeriod: _filterState.salaryPeriod,
+      salaryMinUSD: _filterState.effectiveSalaryMinUSD(_fxRates),
       salaryDisclosedOnly: _filterState.salaryDisclosedOnly,
       maxRequiredYoE: _filterState.maxRequiredYoE,
       easyApplyOnly: _filterState.easyApplyOnly,
@@ -777,6 +798,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     JobFilterDialog.show(
       context,
       currentState: _filterState,
+      fxRates: _fxRates,
       onApply: _onFilterStateUpdated,
     );
   }
@@ -1016,6 +1038,14 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         filterState: _filterState,
                         onFilterChanged: _onFilterStateUpdated,
                         onOpenFilterDialog: _openFilterSettings,
+                        displayCurrency: _displayCurrency,
+                        availableCurrencies: CurrencyConverter.availableCurrencies(_fxRates),
+                        onDisplayCurrencyChanged: (cur) {
+                          setState(() {
+                            _displayCurrency = cur;
+                            _perJobCurrencyOverride.clear();
+                          });
+                        },
                       ),
                       const Divider(height: 1, color: AppColors.outlineVariant),
                       Expanded(
@@ -1053,6 +1083,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         job: _selectedJob!,
                         isAdmin: _isAdmin,
                         showBackButton: false,
+                        fxRates: _fxRates,
+                        initialDisplayCurrency: _perJobCurrencyOverride[_selectedJob!.jobId] ?? _displayCurrency,
                         onStatusChanged: (newStatus) {
                           setState(() {
                             final idx = _matchedJobs.indexWhere((j) => j.jobId == _selectedJob!.jobId);
@@ -1141,6 +1173,14 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             filterState: _filterState,
             onFilterChanged: _onFilterStateUpdated,
             onOpenFilterDialog: _openFilterSettings,
+            displayCurrency: _displayCurrency,
+            availableCurrencies: CurrencyConverter.availableCurrencies(_fxRates),
+            onDisplayCurrencyChanged: (cur) {
+              setState(() {
+                _displayCurrency = cur;
+                _perJobCurrencyOverride.clear();
+              });
+            },
           ),
           const Divider(height: 1, color: AppColors.outlineVariant),
           Expanded(
@@ -1753,28 +1793,53 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                       ),
                     ),
                   if (job.salaryText.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: AppColors.matchGreen.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: AppColors.matchGreen.withValues(alpha: 0.2)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.payments_outlined, size: 11, color: AppColors.matchGreen),
-                          const SizedBox(width: 3),
-                          Text(
-                            job.salaryText,
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.matchGreen,
+                    Builder(
+                      builder: (ctx) {
+                        final targetCur = _perJobCurrencyOverride[job.jobId] ?? _displayCurrency;
+                        final displayRes = job.formattedSalaryIn(targetCur, _fxRates);
+                        final nextCur = CurrencyConverter.nextQuickToggleCurrency(
+                          currentDisplayCurrency: targetCur,
+                          jobOriginalCurrency: job.currency,
+                        );
+                        return Tooltip(
+                          message: displayRes.isConverted
+                              ? 'Orig: ${displayRes.originalText} (Tap to switch)'
+                              : 'Tap to convert currency ($nextCur)',
+                          child: InkWell(
+                            onTap: () {
+                              setState(() {
+                                _perJobCurrencyOverride[job.jobId] = nextCur;
+                              });
+                            },
+                            borderRadius: BorderRadius.circular(4),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.matchGreen.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: AppColors.matchGreen.withValues(alpha: 0.2)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.payments_outlined, size: 11, color: AppColors.matchGreen),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    displayRes.text,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.matchGreen,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  const Icon(Icons.currency_exchange, size: 10, color: AppColors.matchGreen),
+                                ],
+                              ),
                             ),
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                 ],
               ),

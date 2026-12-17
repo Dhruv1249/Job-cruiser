@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/currency_converter.dart';
 import 'job.dart';
 
 /// Immutable model representing the active filtering and sorting configuration for job listings.
@@ -19,6 +20,9 @@ class JobFilterState {
     this.workModels = const [],
     this.employmentTypes = const [],
     this.seniorities = const [],
+    this.salaryMin,
+    this.salaryCurrency = 'USD',
+    this.salaryPeriod = 'yearly',
     this.salaryMinUSD,
     this.salaryDisclosedOnly = false,
     this.maxRequiredYoE,
@@ -42,12 +46,31 @@ class JobFilterState {
   final List<String> workModels;
   final List<String> employmentTypes;
   final List<String> seniorities;
+  final int? salaryMin;
+  final String salaryCurrency;
+  final String salaryPeriod;
   final int? salaryMinUSD;
   final bool salaryDisclosedOnly;
   final int? maxRequiredYoE;
   final bool easyApplyOnly;
   final bool tailoredOnly;
   final bool criteriaMetOnly;
+
+  /// Effective minimum compensation converted on the fly into annualized USD using [fxRates].
+  int effectiveSalaryMinUSD([Map<String, double> fxRates = const {}]) {
+    if (salaryMin != null && salaryMin! > 0) {
+      return CurrencyConverter.convertToAnnualUSD(
+        amount: salaryMin!.toDouble(),
+        currency: salaryCurrency,
+        period: salaryPeriod,
+        rates: fxRates,
+      ).round();
+    }
+    return salaryMinUSD ?? 0;
+  }
+
+  /// Returns true if a compensation floor is currently configured.
+  bool get hasSalaryMinimum => (salaryMin != null && salaryMin! > 0) || (salaryMinUSD != null && salaryMinUSD! > 0);
 
   /// Returns legacy days count calculated from hours.
   int? get recencyDays => recencyHours != null ? (recencyHours! / 24).round() : null;
@@ -67,7 +90,7 @@ class JobFilterState {
         workModels.isEmpty &&
         employmentTypes.isEmpty &&
         seniorities.isEmpty &&
-        salaryMinUSD == null &&
+        !hasSalaryMinimum &&
         !salaryDisclosedOnly &&
         maxRequiredYoE == null &&
         !easyApplyOnly &&
@@ -90,7 +113,7 @@ class JobFilterState {
     if (workModels.isNotEmpty) count++;
     if (employmentTypes.isNotEmpty) count++;
     if (seniorities.isNotEmpty) count++;
-    if (salaryMinUSD != null && salaryMinUSD! > 0) count++;
+    if (hasSalaryMinimum) count++;
     if (salaryDisclosedOnly) count++;
     if (maxRequiredYoE != null && maxRequiredYoE! > 0) count++;
     if (easyApplyOnly) count++;
@@ -120,6 +143,9 @@ class JobFilterState {
     List<String>? workModels,
     List<String>? employmentTypes,
     List<String>? seniorities,
+    int? Function()? salaryMin,
+    String? salaryCurrency,
+    String? salaryPeriod,
     int? Function()? salaryMinUSD,
     bool? salaryDisclosedOnly,
     int? Function()? maxRequiredYoE,
@@ -151,6 +177,9 @@ class JobFilterState {
       workModels: workModels ?? this.workModels,
       employmentTypes: employmentTypes ?? this.employmentTypes,
       seniorities: seniorities ?? this.seniorities,
+      salaryMin: salaryMin != null ? salaryMin() : this.salaryMin,
+      salaryCurrency: salaryCurrency ?? this.salaryCurrency,
+      salaryPeriod: salaryPeriod ?? this.salaryPeriod,
       salaryMinUSD: salaryMinUSD != null ? salaryMinUSD() : this.salaryMinUSD,
       salaryDisclosedOnly: salaryDisclosedOnly ?? this.salaryDisclosedOnly,
       maxRequiredYoE: maxRequiredYoE != null ? maxRequiredYoE() : this.maxRequiredYoE,
@@ -177,6 +206,9 @@ class JobFilterState {
       'work_models': workModels,
       'employment_types': employmentTypes,
       'seniorities': seniorities,
+      'salary_min': salaryMin,
+      'salary_currency': salaryCurrency,
+      'salary_period': salaryPeriod,
       'salary_min_usd': salaryMinUSD,
       'salary_disclosed_only': salaryDisclosedOnly,
       'max_required_yoe': maxRequiredYoE,
@@ -195,6 +227,8 @@ class JobFilterState {
         hours = days * 24;
       }
     }
+    final legacyUSD = (json['salary_min_usd'] as num?)?.toInt();
+    final parsedSalaryMin = (json['salary_min'] as num?)?.toInt() ?? legacyUSD;
 
     return JobFilterState(
       matchScope: json['match_scope'] as String? ?? 'all',
@@ -210,7 +244,10 @@ class JobFilterState {
       workModels: List<String>.from(json['work_models'] as List? ?? const []),
       employmentTypes: List<String>.from(json['employment_types'] as List? ?? const []),
       seniorities: List<String>.from(json['seniorities'] as List? ?? const []),
-      salaryMinUSD: (json['salary_min_usd'] as num?)?.toInt(),
+      salaryMin: parsedSalaryMin,
+      salaryCurrency: (json['salary_currency'] as String?)?.toUpperCase() ?? 'USD',
+      salaryPeriod: (json['salary_period'] as String?)?.toLowerCase() ?? 'yearly',
+      salaryMinUSD: legacyUSD,
       salaryDisclosedOnly: json['salary_disclosed_only'] as bool? ?? false,
       maxRequiredYoE: (json['max_required_yoe'] as num?)?.toInt(),
       easyApplyOnly: json['easy_apply_only'] as bool? ?? false,
@@ -242,7 +279,7 @@ class JobFilterState {
   }
 
   /// Evaluates whether a given [MatchedJob] satisfies all active filter rules.
-  bool matchesJob(MatchedJob job) {
+  bool matchesJob(MatchedJob job, {Map<String, double> fxRates = const {}}) {
     if (matchScope == 'matched_only' && !job.isMatched && job.matchScore <= 0) {
       return false;
     }
@@ -281,12 +318,13 @@ class JobFilterState {
       final hay = '${job.seniority} ${job.title}'.toLowerCase();
       if (!seniorities.any((s) => hay.contains(s.toLowerCase()))) return false;
     }
+    final effectiveUSDMin = effectiveSalaryMinUSD(fxRates);
     if (salaryDisclosedOnly && (job.salaryMinUSD ?? job.salaryMin ?? job.salaryMax ?? 0) <= 0) {
       return false;
     }
-    if (salaryMinUSD != null && salaryMinUSD! > 0) {
-      final comp = job.salaryMaxUSD ?? job.salaryMinUSD ?? 0;
-      if (comp < salaryMinUSD!) return false;
+    if (effectiveUSDMin > 0) {
+      final comp = CurrencyConverter.effectiveAnnualUSDFromJob(job, fxRates);
+      if (comp < effectiveUSDMin) return false;
     }
     if (maxRequiredYoE != null && maxRequiredYoE! > 0 && job.inferredRequiredYoE != null && job.inferredRequiredYoE! > maxRequiredYoE!) {
       return false;
@@ -352,7 +390,7 @@ class JobFilterState {
   }
 
   /// Sorts a list of [MatchedJob] items according to the active sorting strategy.
-  List<MatchedJob> applySort(List<MatchedJob> jobs) {
+  List<MatchedJob> applySort(List<MatchedJob> jobs, {Map<String, double> fxRates = const {}}) {
     final list = List<MatchedJob>.from(jobs);
     switch (sortBy) {
       case 'date_desc':
@@ -371,8 +409,8 @@ class JobFilterState {
         break;
       case 'salary_desc':
         list.sort((first, second) {
-          final firstSalary = first.salaryMaxUSD ?? first.salaryMinUSD ?? first.salaryMax ?? first.salaryMin ?? 0;
-          final secondSalary = second.salaryMaxUSD ?? second.salaryMinUSD ?? second.salaryMax ?? second.salaryMin ?? 0;
+          final firstSalary = CurrencyConverter.effectiveAnnualUSDFromJob(first, fxRates);
+          final secondSalary = CurrencyConverter.effectiveAnnualUSDFromJob(second, fxRates);
           if (secondSalary != firstSalary) {
             return secondSalary.compareTo(firstSalary);
           }

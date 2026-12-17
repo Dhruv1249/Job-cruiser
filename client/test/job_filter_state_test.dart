@@ -229,5 +229,71 @@ void main() {
       expect(strictFilter.matchesJob(highMatchedJob), isTrue);
       expect(strictFilter.matchesJob(unmatchedJob), isFalse);
     });
+
+    test('filters jobs across arbitrary currencies and periods via live FX conversion', () {
+      const rates = {'USD': 1.0, 'INR': 85.0, 'EUR': 0.92};
+      const inrJob = MatchedJob(
+        jobId: 'fx-inr-1',
+        title: 'SDE 2',
+        company: 'Flipkart',
+        location: 'Bengaluru, India',
+        isRemote: false,
+        source: 'greenhouse',
+        url: 'https://example.com/1',
+        postedDate: '',
+        seniority: 'Mid',
+        summary: 'Backend',
+        matchScore: 90,
+        matchReasoning: 'Strong fit',
+        techStack: ['Go'],
+        isMatched: true,
+        salaryMin: 2550000,
+        salaryMax: 3400000,
+        currency: 'INR',
+        salaryPeriod: 'yearly',
+      );
+      const stipJob = MatchedJob(
+        jobId: 'fx-inr-2',
+        title: 'Intern',
+        company: 'Startup',
+        location: 'Remote',
+        isRemote: true,
+        source: 'lever',
+        url: 'https://example.com/2',
+        postedDate: '',
+        seniority: 'Intern',
+        summary: 'Intern',
+        matchScore: 80,
+        matchReasoning: 'Good fit',
+        techStack: ['Python'],
+        isMatched: true,
+        salaryMin: 25000,
+        salaryMax: 25000,
+        currency: 'INR',
+        salaryPeriod: 'stipend',
+      );
+
+      const inr20LpaFilter = JobFilterState(
+        salaryMin: 2000000,
+        salaryCurrency: 'INR',
+        salaryPeriod: 'yearly',
+      );
+      expect(inr20LpaFilter.matchesJob(inrJob, fxRates: rates), isTrue);
+      expect(inr20LpaFilter.matchesJob(stipJob, fxRates: rates), isFalse);
+
+      const eurFilter = JobFilterState(
+        salaryMin: 30000,
+        salaryCurrency: 'EUR',
+        salaryPeriod: 'yearly',
+      );
+      expect(eurFilter.matchesJob(inrJob, fxRates: rates), isTrue);
+      expect(eurFilter.matchesJob(stipJob, fxRates: rates), isFalse);
+
+      final restoredLegacy = JobFilterState.fromJson({
+        'salary_min_usd': 50000,
+      });
+      expect(restoredLegacy.salaryMin, equals(50000));
+      expect(restoredLegacy.salaryCurrency, equals('USD'));
+    });
   });
 }

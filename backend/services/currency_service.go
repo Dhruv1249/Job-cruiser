@@ -228,7 +228,7 @@ func ConvertCurrencyAmount(amount float64, fromCurrency string, toCurrency strin
 }
 
 /*
-AnnualizeSalaryAmount converts hourly, weekly, monthly, or stipend compensation into an annual figure in the same currency.
+AnnualizeSalaryAmount converts daily, hourly, weekly, monthly, or stipend compensation into an annual figure in the same currency.
 */
 func AnnualizeSalaryAmount(amount int, salaryPeriod string) float64 {
 	if amount <= 0 {
@@ -238,6 +238,8 @@ func AnnualizeSalaryAmount(amount int, salaryPeriod string) float64 {
 	switch normalizedPeriod {
 	case "hourly", "hour", "hr":
 		return float64(amount) * 2080.0
+	case "daily", "day", "per_day", "per day":
+		return float64(amount) * 260.0
 	case "weekly", "week", "wk":
 		return float64(amount) * 52.0
 	case "monthly", "month", "mo", "stipend":

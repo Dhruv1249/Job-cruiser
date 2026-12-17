@@ -278,7 +278,6 @@ func main() {
 		protected.GET("/applications", appHandler.GetUserApplications)
 		protected.PUT("/applications/:id/status", appHandler.UpdateApplicationStatus)
 		protected.DELETE("/applications/:id", appHandler.DeleteApplication)
-		protected.POST("/user/reset-matches", adminHandler.ResetUserMatches)
 
 		// Master Admin Routes
 		protected.GET("/admin/users", adminHandler.GetUsers)

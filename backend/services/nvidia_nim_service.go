@@ -1461,8 +1461,8 @@ SCHEMA FORMAT:
       "notification_criteria_met": <true|false>,
       "salary_min": <integer or null>,
       "salary_max": <integer or null>,
-      "salary_currency": <"USD"|"INR"|"EUR"|"GBP"|"CAD"|"SGD"|null>,
-      "salary_period": <"yearly"|"monthly"|"hourly"|"weekly"|"stipend"|null>,
+      "salary_currency": <3-letter ISO currency code in original listing currency e.g. "USD", "INR", "EUR", "GBP", "CAD", "SGD", or null>,
+      "salary_period": <"yearly"|"monthly"|"stipend"|"hourly"|"weekly"|"daily"|null>,
       "employment_type": <"full_time"|"intern"|"intern_ppo"|"contract"|"part_time"|"freelance"|null>
     }
   ]
@@ -1535,12 +1535,13 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
 7. SALARY & EMPLOYMENT TYPE EXTRACTION RULES:
    - "salary_min" and "salary_max":
      * Values MUST be integer numbers without formatting, currency symbols, commas, or abbreviations (e.g. 120000, 150000, 25000).
-     * If Indian compensation is given in LPA (e.g. 12 LPA, 15-20 LPA), convert to full annual integer (12 LPA -> 1200000, 15-20 LPA -> salary_min: 1500000, salary_max: 2000000).
-     * If a single exact number is given (e.g. "$120k/year", "₹25,000/month"), set both salary_min and salary_max to that exact integer.
-     * Extract stipends for internships carefully: Look for "Stipend: Up to ₹10,000", "₹15,000/month", "Stipend: 25k/month", etc. Set salary_min and salary_max to the integer (e.g. 10000), salary_currency to "INR", and salary_period to "monthly" or "stipend".
+     * NEVER convert salaries into USD or any other currency when populating "salary_min", "salary_max", and "salary_currency". Always record the EXACT original currency stated in the job listing (e.g. keep INR jobs in INR, EUR jobs in EUR, GBP jobs in GBP, USD jobs in USD).
+     * If Indian compensation is given in LPA (e.g. 12 LPA, 15-20 LPA), record the full annual INR integer (12 LPA -> 1200000, 15-20 LPA -> salary_min: 1500000, salary_max: 2000000), salary_currency: "INR", salary_period: "yearly".
+     * If a single exact number is given (e.g. "$120k/year", "₹25,000/month", "$45/hr"), set both salary_min and salary_max to that exact integer in the original currency.
+     * Extract stipends for internships carefully: Look for "Stipend: Up to ₹10,000", "₹15,000/month", "Stipend: 25k/month", etc. Set salary_min and salary_max to the integer (e.g. 10000), salary_currency to exact listing currency (e.g. "INR"), and salary_period to "stipend" or "monthly".
      * If unpaid, volunteer, equity-only, or no numerical salary is found in the JD: set "salary_min", "salary_max", "salary_currency", and "salary_period" strictly to null.
-   - "salary_currency": 3-letter ISO code ("USD", "INR", "EUR", "GBP", "CAD", "SGD", etc.). Null if no salary.
-   - "salary_period": "yearly", "monthly", "hourly", "weekly", or "stipend". Null if no salary.
+   - "salary_currency": Exact 3-letter ISO code from the listing ("USD", "INR", "EUR", "GBP", "CAD", "SGD", "AUD", "JPY", "AED", "CHF", etc.). Null if no salary.
+   - "salary_period": "yearly", "monthly", "stipend", "hourly", "weekly", or "daily". Null if no salary.
    - "employment_type":
      * "intern": Pure internship (with or without stipend). If stipend is given, extract it (e.g. 25000, "INR", "monthly").
      * "intern_ppo": Internship offering a Pre-Placement Offer (PPO) or full-time conversion after internship.
@@ -2122,16 +2123,12 @@ func IsScraperRunActive(ctx context.Context, databasePool *pgxpool.Pool) bool {
 	return isActive
 }
 
-func fetchRecentUnevaluatedJobs(ctx context.Context, databasePool *pgxpool.Pool) ([]JobSnippetData, error) {
-	if databasePool == nil {
-		return nil, fmt.Errorf("database pool is not initialized")
-	}
-	sqlQuery := `
+const recentUnevaluatedJobsSQL = `
 		SELECT j.id, j.title, COALESCE(c.name, ''), COALESCE(j.location, ''), COALESCE(j.raw_desc, '')
 		FROM jobs j
 		LEFT JOIN companies c ON j.company_id = c.id
 		WHERE j.ai_evaluated = false
-		  AND j.scraped_at >= NOW() - INTERVAL '14 days'
+		  AND j.scraped_at >= NOW() - INTERVAL '2 days'
 		  AND (
 			j.source != 'linkedin'
 			OR LENGTH(COALESCE(j.raw_desc, '')) > 100
@@ -2139,7 +2136,39 @@ func fetchRecentUnevaluatedJobs(ctx context.Context, databasePool *pgxpool.Pool)
 		  )
 		ORDER BY j.scraped_at DESC;
 	`
-	rows, errQuery := databasePool.Query(ctx, sqlQuery)
+
+const unmatchedJobsForSingleUserSQL = `
+		SELECT j.id, j.title, COALESCE(c.name, ''), COALESCE(j.location, ''), COALESCE(j.raw_desc, '')
+		FROM jobs j
+		LEFT JOIN companies c ON j.company_id = c.id
+		WHERE j.ai_evaluated = true
+		  AND j.scraped_at >= NOW() - INTERVAL '2 days'
+		  AND NOT EXISTS (
+			SELECT 1 FROM user_job_matches ujm
+			WHERE ujm.job_id = j.id AND ujm.user_id = $1
+		)
+		ORDER BY j.scraped_at DESC;
+	`
+
+/*
+RecentUnevaluatedJobsSQLForTest returns the SQL query enforcing the 2-day cap on batch unevaluated jobs.
+*/
+func RecentUnevaluatedJobsSQLForTest() string {
+	return recentUnevaluatedJobsSQL
+}
+
+/*
+UnmatchedJobsForSingleUserSQLForTest returns the SQL query enforcing the 2-day cap on per-user backlog matching.
+*/
+func UnmatchedJobsForSingleUserSQLForTest() string {
+	return unmatchedJobsForSingleUserSQL
+}
+
+func fetchRecentUnevaluatedJobs(ctx context.Context, databasePool *pgxpool.Pool) ([]JobSnippetData, error) {
+	if databasePool == nil {
+		return nil, fmt.Errorf("database pool is not initialized")
+	}
+	rows, errQuery := databasePool.Query(ctx, recentUnevaluatedJobsSQL)
 	if errQuery != nil {
 		return nil, errQuery
 	}
@@ -2160,19 +2189,7 @@ func fetchUnmatchedJobsForSingleUser(ctx context.Context, databasePool *pgxpool.
 	if databasePool == nil {
 		return nil, fmt.Errorf("database pool is not initialized")
 	}
-	sqlQuery := `
-		SELECT j.id, j.title, COALESCE(c.name, ''), COALESCE(j.location, ''), COALESCE(j.raw_desc, '')
-		FROM jobs j
-		LEFT JOIN companies c ON j.company_id = c.id
-		WHERE j.ai_evaluated = true
-		  AND j.scraped_at >= NOW() - INTERVAL '14 days'
-		  AND NOT EXISTS (
-			SELECT 1 FROM user_job_matches ujm
-			WHERE ujm.job_id = j.id AND ujm.user_id = $1
-		)
-		ORDER BY j.scraped_at DESC;
-	`
-	rows, errQuery := databasePool.Query(ctx, sqlQuery, targetUserID)
+	rows, errQuery := databasePool.Query(ctx, unmatchedJobsForSingleUserSQL, targetUserID)
 	if errQuery != nil {
 		return nil, errQuery
 	}

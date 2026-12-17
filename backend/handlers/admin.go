@@ -589,43 +589,6 @@ func (h *AdminHandler) RestartAIPipeline(c *gin.Context) {
 }
 
 /*
-ResetUserMatches clears user_job_matches for the calling user and re-evaluates all jobs for them.
-*/
-func (h *AdminHandler) ResetUserMatches(c *gin.Context) {
-	userID, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	uidStr, ok := userID.(string)
-	if !ok || uidStr == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID"})
-		return
-	}
-
-	ctx := context.Background()
-
-	// Delete matches for this specific user
-	_, err := h.DB.Exec(ctx, "DELETE FROM user_job_matches WHERE user_id = $1;", uidStr)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to clear matches for user: " + err.Error()})
-		return
-	}
-
-	if h.MatchService != nil {
-		go func() {
-			log.Printf("[AdminHandler] Triggering re-evaluation for user %s", uidStr)
-			h.MatchService.EvaluateForSingleUser(context.Background(), uidStr)
-		}()
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "User matches reset successfully. Re-evaluation pass triggered in background.",
-	})
-}
-
-/*
 MergeLifetimeSourceVolumes combines active and archived per-source volume metrics and sorts by total volume descending.
 */
 func MergeLifetimeSourceVolumes(

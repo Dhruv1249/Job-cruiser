@@ -113,7 +113,6 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
   String _preferredSalaryPeriod = "yearly";
   Map<String, double> _fxRates = const {"USD": 1.0, "INR": 85.0, "EUR": 0.92, "GBP": 0.79};
   Map<String, dynamic>? _calibrationSummary;
-  bool _isResettingMatches = false;
 
   bool _anyRole = true;
   bool _anyIndustry = true;
@@ -1654,32 +1653,14 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
-              children: [
-                const Icon(Icons.schedule, size: 16, color: AppColors.primary),
-                const SizedBox(width: 8),
-                const Expanded(
+              children: const [
+                Icon(Icons.schedule, size: 16, color: AppColors.primary),
+                SizedBox(width: 8),
+                Expanded(
                   child: Text(
                     "Updated prompts & rules automatically apply from your next incoming jobs onwards without wiping existing matches.",
                     style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariant),
                   ),
-                ),
-                TextButton(
-                  onPressed: _isResettingMatches
-                      ? null
-                      : () async {
-                          setState(() => _isResettingMatches = true);
-                          final ok = await ApiService().resetUserMatches();
-                          if (!mounted) return;
-                          setState(() => _isResettingMatches = false);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(ok
-                                  ? "Queued full background re-evaluation with updated settings."
-                                  : "Could not trigger re-evaluation."),
-                            ),
-                          );
-                        },
-                  child: Text(_isResettingMatches ? "Queuing..." : "Re-score Past"),
                 ),
               ],
             ),

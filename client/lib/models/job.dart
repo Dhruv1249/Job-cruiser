@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../utils/currency_converter.dart';
 
 /// Model class representing a matched job opportunity returned from the backend.
 class MatchedJob {
@@ -193,111 +194,26 @@ class MatchedJob {
     );
   }
 
-  /// Formatted salary string representation.
+  /// Formatted salary string representation in the job's original currency and period.
   String get salaryText {
-    final minVal = salaryMin;
-    final maxVal = salaryMax;
+    return CurrencyConverter.formatCompensation(
+      minAmount: salaryMin,
+      maxAmount: salaryMax,
+      currency: currency,
+      period: salaryPeriod,
+    );
+  }
 
-    if ((minVal == null || minVal <= 0) && (maxVal == null || maxVal <= 0)) {
-      return '';
-    }
-
-    final cleanCurrency = currency.toUpperCase().trim();
-    String symbol = '\$';
-    if (cleanCurrency == 'INR') {
-      symbol = '₹';
-    } else if (cleanCurrency == 'EUR') {
-      symbol = '€';
-    } else if (cleanCurrency == 'GBP') {
-      symbol = '£';
-    } else if (cleanCurrency == 'CAD') {
-      symbol = 'CA\$';
-    } else if (cleanCurrency == 'AUD') {
-      symbol = 'A\$';
-    } else if (cleanCurrency == 'SGD') {
-      symbol = 'S\$';
-    } else if (cleanCurrency.isNotEmpty && cleanCurrency != 'USD') {
-      symbol = '$cleanCurrency ';
-    }
-
-    final cleanPeriod = salaryPeriod?.toLowerCase().trim() ?? '';
-    final isStipendOrMonthly = cleanPeriod == 'monthly' || cleanPeriod == 'stipend';
-    final isHourly = cleanPeriod == 'hourly';
-    final isWeekly = cleanPeriod == 'weekly';
-
-    String formatSingleAmount(int amount) {
-      if (cleanCurrency == 'INR') {
-        if (!isStipendOrMonthly && amount >= 100000) {
-          final lpa = amount / 100000;
-          final formattedLpa = lpa % 1 == 0 ? lpa.toInt().toString() : lpa.toStringAsFixed(1);
-          return '$symbol$formattedLpa LPA';
-        }
-        if (amount >= 1000) {
-          final kVal = amount / 1000;
-          final formattedK = kVal % 1 == 0 ? kVal.toInt().toString() : kVal.toStringAsFixed(1);
-          return '$symbol${formattedK}k';
-        }
-        return '$symbol$amount';
-      }
-
-      if (isHourly) {
-        return '$symbol$amount';
-      }
-
-      if (amount >= 1000) {
-        final kVal = amount / 1000;
-        final formattedK = kVal % 1 == 0 ? kVal.toInt().toString() : kVal.toStringAsFixed(1);
-        return '$symbol${formattedK}k';
-      }
-      return '$symbol$amount';
-    }
-
-    String periodSuffix = '';
-    if (isHourly) {
-      periodSuffix = '/hr';
-    } else if (cleanPeriod == 'stipend') {
-      periodSuffix = '/stipend';
-    } else if (isStipendOrMonthly) {
-      periodSuffix = '/mo';
-    } else if (isWeekly) {
-      periodSuffix = '/wk';
-    }
-
-    if (minVal != null && minVal > 0 && maxVal != null && maxVal > 0) {
-      if (minVal == maxVal) {
-        final formatted = formatSingleAmount(minVal);
-        if (formatted.endsWith('LPA') || periodSuffix.isEmpty) {
-          return formatted;
-        }
-        return '$formatted$periodSuffix';
-      }
-
-      final formattedMin = formatSingleAmount(minVal);
-      final formattedMax = formatSingleAmount(maxVal);
-
-      if (formattedMin.endsWith('LPA') && formattedMax.endsWith('LPA')) {
-        final minNum = formattedMin.replaceAll(' LPA', '');
-        return '$minNum - $formattedMax';
-      }
-      if (periodSuffix.isNotEmpty) {
-        return '$formattedMin - $formattedMax$periodSuffix';
-      }
-      return '$formattedMin - $formattedMax';
-    } else if (minVal != null && minVal > 0) {
-      final formatted = formatSingleAmount(minVal);
-      if (formatted.endsWith('LPA') || periodSuffix.isEmpty) {
-        return '$formatted+';
-      }
-      return '$formatted+$periodSuffix';
-    } else if (maxVal != null && maxVal > 0) {
-      final formatted = formatSingleAmount(maxVal);
-      if (formatted.endsWith('LPA') || periodSuffix.isEmpty) {
-        return 'Up to $formatted';
-      }
-      return 'Up to $formatted$periodSuffix';
-    }
-
-    return '';
+  /// Formats compensation in the requested display currency on the fly using active FX rates.
+  CurrencyDisplayResult formattedSalaryIn(String? targetCurrency, Map<String, double> fxRates) {
+    return CurrencyConverter.formatJobSalary(
+      salaryMin: salaryMin,
+      salaryMax: salaryMax,
+      originalCurrency: currency,
+      salaryPeriod: salaryPeriod,
+      targetCurrency: targetCurrency,
+      rates: fxRates,
+    );
   }
 
   /// Formatted employment type badge text.
