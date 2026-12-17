@@ -431,6 +431,8 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _buildHeader(),
+                        const SizedBox(height: 16),
+                        _buildProfileEditBanner(),
                         const SizedBox(height: 20),
                         _buildAIMatchingOverviewCard(),
                         const SizedBox(height: 20),
@@ -478,8 +480,6 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildProfileEditBanner(),
-                        const SizedBox(height: 20),
                         _buildOverleafCard(),
                         const SizedBox(height: 20),
                         _buildPageBudgetCard(),

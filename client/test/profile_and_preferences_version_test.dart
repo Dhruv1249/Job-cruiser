@@ -41,7 +41,9 @@ void main() {
       );
 
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.ensureVisible(find.text('Overleaf & App'));
+      await tester.tap(find.text('Overleaf & App'));
+      await tester.pumpAndSettle();
 
       expect(find.text('App Version & Environment'), findsOneWidget);
       expect(find.text('Platform'), findsOneWidget);
@@ -83,7 +85,7 @@ void main() {
       expect(documentsContainerWidth, equals(matchingSetupWidth));
     });
 
-    testWidgets('SetPreferencesScreen renders USD and INR SegmentedButton when salary minimum is enabled', (tester) async {
+    testWidgets('SetPreferencesScreen renders multi-currency selector and period when salary minimum is enabled', (tester) async {
       tester.view.physicalSize = const Size(1200, 3200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
@@ -95,7 +97,9 @@ void main() {
       );
 
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.ensureVisible(find.text('Comp & Alerts'));
+      await tester.tap(find.text('Comp & Alerts'));
+      await tester.pumpAndSettle();
 
       final salarySwitchFinder = find.descendant(
         of: find.ancestor(
@@ -106,12 +110,31 @@ void main() {
       );
       expect(salarySwitchFinder, findsOneWidget);
 
+      await tester.ensureVisible(salarySwitchFinder);
       await tester.tap(salarySwitchFinder);
       await tester.pumpAndSettle();
 
-      expect(find.byType(SegmentedButton<String>), findsOneWidget);
-      expect(find.text('USD (\$)'), findsOneWidget);
-      expect(find.text('INR (₹)'), findsOneWidget);
+      expect(find.text('Currency'), findsOneWidget);
+      expect(find.text('Pay Period'), findsOneWidget);
+      expect(find.textContaining('USD'), findsWidgets);
+    });
+
+    testWidgets('SetPreferencesScreen renders Custom AI Matching Prompt and Dealbreakers on initial tab', (tester) async {
+      tester.view.physicalSize = const Size(1200, 3200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: SetPreferencesScreen(),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(find.text('Custom AI Matching Prompt'), findsOneWidget);
+      expect(find.text('Strictness & AI Feedback Calibration'), findsOneWidget);
+      expect(find.text('Dealbreakers (Hard Exclusions)'), findsOneWidget);
     });
 
     testWidgets('SetPreferencesScreen renders Notification Evaluation Mode chips when match notifications enabled', (tester) async {
@@ -126,7 +149,9 @@ void main() {
       );
 
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.ensureVisible(find.text('Comp & Alerts'));
+      await tester.tap(find.text('Comp & Alerts'));
+      await tester.pumpAndSettle();
 
       final notifSwitchFinder = find.descendant(
         of: find.ancestor(
@@ -137,6 +162,7 @@ void main() {
       );
       expect(notifSwitchFinder, findsOneWidget);
 
+      await tester.ensureVisible(notifSwitchFinder);
       await tester.tap(notifSwitchFinder);
       await tester.pumpAndSettle();
 
@@ -146,6 +172,7 @@ void main() {
       expect(find.text('Custom Prompt Only'), findsOneWidget);
       expect(find.text('Either (Score or Prompt)'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Custom Prompt Only'));
       await tester.tap(find.text('Custom Prompt Only'));
       await tester.pumpAndSettle();
 
