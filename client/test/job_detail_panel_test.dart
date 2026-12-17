@@ -7,6 +7,7 @@ import 'package:flutter_app/widgets/job_detail_panel.dart';
 
 class _FakeFeedbackApiService extends ApiService {
   String lastFeedback = '';
+  String lastReason = '';
   List<String> lastTags = const [];
   int submitCallCount = 0;
 
@@ -28,6 +29,7 @@ class _FakeFeedbackApiService extends ApiService {
   }) async {
     submitCallCount++;
     lastFeedback = feedback;
+    lastReason = reason;
     lastTags = List<String>.from(tags);
     return true;
   }
@@ -155,6 +157,7 @@ void main() {
       final fakeApiService = _FakeFeedbackApiService();
       String? capturedFeedback;
       List<String> capturedTags = const [];
+      String capturedReason = '';
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -162,9 +165,10 @@ void main() {
               job: sampleJob,
               apiService: fakeApiService,
               onFeedbackChanged: (val) => capturedFeedback = val,
-              onFeedbackUpdated: (val, tags) {
+              onFeedbackUpdated: (val, tags, reason) {
                 capturedFeedback = val;
                 capturedTags = tags;
+                capturedReason = reason;
               },
             ),
           ),
@@ -176,6 +180,7 @@ void main() {
       expect(find.text('Good Match'), findsOneWidget);
       expect(find.text('Bad Match'), findsOneWidget);
       expect(find.text('Location / Visa'), findsNothing);
+      expect(find.text('Other'), findsNothing);
 
       await tester.tap(find.text('Good Match'));
       await tester.pumpAndSettle();
@@ -194,6 +199,7 @@ void main() {
       expect(find.text('Intern / Freelance / Type'), findsOneWidget);
       expect(find.text('Wrong Role / Domain'), findsOneWidget);
       expect(find.text('Stack Mismatch'), findsOneWidget);
+      expect(find.text('Other'), findsOneWidget);
 
       await tester.tap(find.text('Location / Visa'));
       await tester.pumpAndSettle();
@@ -205,13 +211,30 @@ void main() {
       expect(capturedTags, equals(['location', 'yoe']));
       expect(fakeApiService.lastTags, equals(['location', 'yoe']));
 
+      await tester.tap(find.text('Other'));
+      await tester.pumpAndSettle();
+      expect(capturedTags, equals(['location', 'yoe', 'other']));
+
+      final reasonField = find.byType(TextField);
+      expect(reasonField, findsOneWidget);
+      await tester.enterText(reasonField, 'Consulting agency contract');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(capturedReason, equals('Consulting agency contract'));
+      expect(fakeApiService.lastReason, equals('Consulting agency contract'));
+      expect(fakeApiService.lastTags, equals(['location', 'yoe', 'other']));
+
       await tester.tap(find.text('Good Match'));
       await tester.pumpAndSettle();
       expect(capturedFeedback, equals('good'));
       expect(capturedTags, isEmpty);
+      expect(capturedReason, isEmpty);
       expect(fakeApiService.lastFeedback, equals('good'));
       expect(fakeApiService.lastTags, isEmpty);
+      expect(fakeApiService.lastReason, isEmpty);
       expect(find.text('Location / Visa'), findsNothing);
+      expect(find.text('Other'), findsNothing);
     });
   });
 }

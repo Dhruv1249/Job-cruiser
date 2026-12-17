@@ -301,8 +301,11 @@ func (h *JobHandler) SubmitMatchFeedback(c *gin.Context) {
 	}
 
 	reason := strings.TrimSpace(req.Reason)
-	if len(reason) > 300 {
-		reason = reason[:300]
+	if len(reason) > 500 {
+		reason = reason[:500]
+	}
+	if normalized != "bad" {
+		reason = ""
 	}
 
 	allowedTags := map[string]bool{
@@ -312,6 +315,7 @@ func (h *JobHandler) SubmitMatchFeedback(c *gin.Context) {
 		"employment_type": true,
 		"role_domain":     true,
 		"stack":           true,
+		"other":           true,
 	}
 	cleanTags := make([]string, 0, len(req.Tags))
 	seenTags := make(map[string]bool, len(req.Tags))

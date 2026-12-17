@@ -138,14 +138,29 @@ func TestClassifyNegativeJobFeedbackAndPromptSplit(t *testing.T) {
 		t.Fatalf("expected explicit location+yoe tags to populate both constraint buckets only, got: %+v", multiExplicit)
 	}
 
+	otherExplicit := services.ClassifyNegativeJobFeedback(services.NegativeFeedbackCandidate{
+		Title:             "Senior Platform Engineer",
+		ExplicitTags:      []string{"other"},
+		ExplicitReason:    "Requires active US security clearance",
+		JobSummarySnippet: "Build Kubernetes clusters for defense workloads requiring TS/SCI clearance.",
+	})
+	if len(otherExplicit.Other) != 1 || len(otherExplicit.RoleDomain) != 0 {
+		t.Fatalf("expected explicit other tag to populate Other bucket with reason & JD context, got: %+v", otherExplicit)
+	}
+	if !strings.Contains(otherExplicit.Other[0], "Requires active US security clearance") ||
+		!strings.Contains(otherExplicit.Other[0], "[JD: Build Kubernetes clusters") {
+		t.Fatalf("expected custom reason and JD snippet in Other bucket, got: %s", otherExplicit.Other[0])
+	}
+
 	splitSummary := services.UserMatchCalibrationSummary{
 		DismissedCount:           4,
-		BadFeedbackCount:         2,
+		BadFeedbackCount:         3,
 		LocationRejections:       []string{"Senior Go Backend Engineer [Austin, TX, USA]"},
 		YoERejections:            []string{"Distributed Systems Engineer [Requires 8 YoE]"},
 		SalaryRejections:         []string{"Backend Go Engineer [$18k USD/yr]"},
 		EmploymentTypeRejections: []string{"Go Backend Developer [freelance]"},
 		RoleDomainRejections:     []string{"Junior Meta Ads Specialist"},
+		OtherRejections:          []string{"Senior Platform Engineer — Requires active US security clearance [JD: Build Kubernetes clusters...]"},
 	}
 	rendered := services.FormatCalibrationForPrompt(splitSummary)
 	if !strings.Contains(rendered, "DO NOT penalize the role title or tech stack") {
@@ -153,5 +168,8 @@ func TestClassifyNegativeJobFeedbackAndPromptSplit(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "Junior Meta Ads Specialist") || !strings.Contains(rendered, "Austin, TX, USA") {
 		t.Fatalf("expected split constraint and role rejection details in calibration prompt, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Custom Bad-Match Reasons") || !strings.Contains(rendered, "Requires active US security clearance") {
+		t.Fatalf("expected custom Other reason and JD context in calibration prompt, got:\n%s", rendered)
 	}
 }

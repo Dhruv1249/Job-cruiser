@@ -26,10 +26,11 @@ type NegativeFeedbackCandidate struct {
 	TargetEmpTypes     []string
 	ExplicitTags       []string
 	ExplicitReason     string
+	JobSummarySnippet  string
 }
 
 /*
-NegativeFeedbackBuckets separates rejected listings into constraint-only rejections vs role/domain mismatches.
+NegativeFeedbackBuckets separates rejected listings into constraint-only rejections vs role/domain mismatches and custom reasons.
 */
 type NegativeFeedbackBuckets struct {
 	Location       []string
@@ -37,6 +38,7 @@ type NegativeFeedbackBuckets struct {
 	Salary         []string
 	EmploymentType []string
 	RoleDomain     []string
+	Other          []string
 }
 
 /*
@@ -63,6 +65,22 @@ type UserMatchCalibrationSummary struct {
 	SalaryRejections         []string `json:"salary_rejections"`
 	EmploymentTypeRejections []string `json:"employment_type_rejections"`
 	RoleDomainRejections     []string `json:"role_domain_rejections"`
+	OtherRejections          []string `json:"other_rejections"`
+}
+
+func buildCompactJDSnippet(summaryText, rawDesc string) string {
+	candidate := strings.TrimSpace(summaryText)
+	if candidate == "" {
+		candidate = strings.TrimSpace(rawDesc)
+	}
+	if candidate == "" {
+		return ""
+	}
+	collapsed := strings.Join(strings.Fields(candidate), " ")
+	if len(collapsed) > 140 {
+		return strings.TrimSpace(collapsed[:137]) + "..."
+	}
+	return collapsed
 }
 
 /*
@@ -78,6 +96,10 @@ func ClassifyNegativeJobFeedback(item NegativeFeedbackCandidate) NegativeFeedbac
 	reasonSuffix := ""
 	if strings.TrimSpace(item.ExplicitReason) != "" {
 		reasonSuffix = " — " + strings.TrimSpace(item.ExplicitReason)
+	}
+	jdSuffix := ""
+	if cleanSnippet := buildCompactJDSnippet(item.JobSummarySnippet, ""); cleanSnippet != "" {
+		jdSuffix = " [JD: " + cleanSnippet + "]"
 	}
 
 	if len(item.ExplicitTags) > 0 {
@@ -108,7 +130,9 @@ func ClassifyNegativeJobFeedback(item NegativeFeedbackCandidate) NegativeFeedbac
 				}
 				buckets.EmploymentType = append(buckets.EmploymentType, fmt.Sprintf("%s [%s%s]", cleanTitle, emp, reasonSuffix))
 			case "role_domain", "stack":
-				buckets.RoleDomain = append(buckets.RoleDomain, cleanTitle+reasonSuffix)
+				buckets.RoleDomain = append(buckets.RoleDomain, cleanTitle+reasonSuffix+jdSuffix)
+			case "other":
+				buckets.Other = append(buckets.Other, cleanTitle+reasonSuffix+jdSuffix)
 			}
 		}
 		return buckets
@@ -159,7 +183,12 @@ func ClassifyNegativeJobFeedback(item NegativeFeedbackCandidate) NegativeFeedbac
 		}
 	}
 
-	buckets.RoleDomain = append(buckets.RoleDomain, cleanTitle+reasonSuffix)
+	if reasonSuffix != "" {
+		buckets.Other = append(buckets.Other, cleanTitle+reasonSuffix+jdSuffix)
+		return buckets
+	}
+
+	buckets.RoleDomain = append(buckets.RoleDomain, cleanTitle+jdSuffix)
 	return buckets
 }
 
@@ -194,6 +223,7 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 		SalaryRejections:         []string{},
 		EmploymentTypeRejections: []string{},
 		RoleDomainRejections:     []string{},
+		OtherRejections:          []string{},
 	}
 	if service.DB == nil || strings.TrimSpace(userID) == "" {
 		return summary
@@ -328,20 +358,25 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 	}
 
 	goodFeedbackRows, goodErr := service.DB.Query(ctx, `
-		SELECT j.title
+		SELECT j.title,
+		       COALESCE(NULLIF(TRIM(j.summary), ''), LEFT(REGEXP_REPLACE(COALESCE(j.raw_desc, ''), '\s+', ' ', 'g'), 220))
 		FROM user_job_matches ujm
 		JOIN jobs j ON j.id = ujm.job_id
 		WHERE ujm.user_id = $1
 		  AND LOWER(COALESCE(ujm.user_feedback, '')) = 'good'
 		ORDER BY COALESCE(ujm.feedback_at, ujm.evaluated_at) DESC
-		LIMIT 6
+		LIMIT 5
 	`, userID)
 	if goodErr == nil {
 		defer goodFeedbackRows.Close()
 		for goodFeedbackRows.Next() {
-			var title string
-			if scanErr := goodFeedbackRows.Scan(&title); scanErr == nil && strings.TrimSpace(title) != "" {
-				summary.GoodFeedbackRoles = append(summary.GoodFeedbackRoles, strings.TrimSpace(title))
+			var title, jdContext string
+			if scanErr := goodFeedbackRows.Scan(&title, &jdContext); scanErr == nil && strings.TrimSpace(title) != "" {
+				entry := strings.TrimSpace(title)
+				if snippet := buildCompactJDSnippet(jdContext, ""); snippet != "" {
+					entry = fmt.Sprintf("%s [JD: %s]", entry, snippet)
+				}
+				summary.GoodFeedbackRoles = append(summary.GoodFeedbackRoles, entry)
 			}
 		}
 	}
@@ -401,7 +436,8 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 		       j.inferred_required_yoe,
 		       COALESCE(NULLIF(j.salary_max_usd, 0), j.salary_min_usd),
 		       COALESCE(ujm.feedback_tags, '[]'::jsonb),
-		       COALESCE(ujm.feedback_reason, '')
+		       COALESCE(ujm.feedback_reason, ''),
+		       COALESCE(NULLIF(TRIM(j.summary), ''), LEFT(REGEXP_REPLACE(COALESCE(j.raw_desc, ''), '\s+', ' ', 'g'), 220))
 		FROM user_job_matches ujm
 		JOIN jobs j ON j.id = ujm.job_id
 		WHERE ujm.user_id = $1
@@ -428,11 +464,11 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 			return dst
 		}
 		for rejectedRows.Next() {
-			var title, loc, empType, reason string
+			var title, loc, empType, reason, jdSnippet string
 			var isRem bool
 			var reqYoE, salMaxUSD *int
 			var tagsJSON []byte
-			if scanErr := rejectedRows.Scan(&title, &loc, &isRem, &empType, &reqYoE, &salMaxUSD, &tagsJSON, &reason); scanErr != nil {
+			if scanErr := rejectedRows.Scan(&title, &loc, &isRem, &empType, &reqYoE, &salMaxUSD, &tagsJSON, &reason, &jdSnippet); scanErr != nil {
 				continue
 			}
 			var tags []string
@@ -451,12 +487,14 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 				TargetEmpTypes:     targetEmpTypes,
 				ExplicitTags:       tags,
 				ExplicitReason:     reason,
+				JobSummarySnippet:  jdSnippet,
 			})
 			summary.LocationRejections = appendUniqueCap(summary.LocationRejections, buckets.Location)
 			summary.YoERejections = appendUniqueCap(summary.YoERejections, buckets.YoE)
 			summary.SalaryRejections = appendUniqueCap(summary.SalaryRejections, buckets.Salary)
 			summary.EmploymentTypeRejections = appendUniqueCap(summary.EmploymentTypeRejections, buckets.EmploymentType)
 			summary.RoleDomainRejections = appendUniqueCap(summary.RoleDomainRejections, buckets.RoleDomain)
+			summary.OtherRejections = appendUniqueCap(summary.OtherRejections, buckets.Other)
 		}
 	}
 
@@ -478,7 +516,8 @@ func FormatCalibrationForPrompt(summary UserMatchCalibrationSummary) string {
 		summary.GoodFeedbackCount == 0 &&
 		summary.BadFeedbackCount == 0 &&
 		!hasConstraints &&
-		len(summary.RoleDomainRejections) == 0 {
+		len(summary.RoleDomainRejections) == 0 &&
+		len(summary.OtherRejections) == 0 {
 		return ""
 	}
 
@@ -516,12 +555,15 @@ func FormatCalibrationForPrompt(summary UserMatchCalibrationSummary) string {
 	if len(summary.RoleDomainRejections) > 0 {
 		parts = append(parts, "Wrong Role / Domain / Stack mismatches (strongly down-rank similar titles and domains): "+strings.Join(summary.RoleDomainRejections, ", ")+".")
 	} else {
-		if len(summary.BadFeedbackPatterns) > 0 {
+		if len(summary.BadFeedbackPatterns) > 0 && len(summary.OtherRejections) == 0 {
 			parts = append(parts, "Explicitly rated BAD / NOT A FIT by user (strongly down-rank similar roles): "+strings.Join(summary.BadFeedbackPatterns, ", ")+".")
 		}
 		if len(summary.DismissedPatterns) > 0 {
 			parts = append(parts, "Previously dismissed despite high score (score conservatively unless unusually strong fit): "+strings.Join(summary.DismissedPatterns, ", ")+".")
 		}
+	}
+	if len(summary.OtherRejections) > 0 {
+		parts = append(parts, "Custom Bad-Match Reasons (apply user's written explanation and JD context; do not penalize unrelated skills): "+strings.Join(summary.OtherRejections, "; ")+".")
 	}
 	if len(summary.DismissedSources) > 0 {
 		parts = append(parts, "Low-conversion sources for this user: "+strings.Join(summary.DismissedSources, ", ")+".")

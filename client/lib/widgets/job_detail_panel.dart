@@ -32,7 +32,7 @@ class JobDetailPanel extends StatefulWidget {
   final Function(String status)? onStatusChanged;
   final Function(MatchedJob job)? onJobDismissed;
   final Function(String feedback)? onFeedbackChanged;
-  final Function(String feedback, List<String> tags)? onFeedbackUpdated;
+  final Function(String feedback, List<String> tags, String reason)? onFeedbackUpdated;
   final bool showBackButton;
   final VoidCallback? onBackPressed;
   final bool? isAdmin;
@@ -54,6 +54,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   late bool _isAdmin;
   late String _userFeedback;
   late Set<String> _feedbackTags;
+  late String _feedbackReason;
+  late final TextEditingController _otherReasonController;
   late Map<String, double> _fxRates;
   late String _displayCurrency;
 
@@ -64,6 +66,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     'employment_type': 'Intern / Freelance / Type',
     'role_domain': 'Wrong Role / Domain',
     'stack': 'Stack Mismatch',
+    'other': 'Other',
   };
 
   @override
@@ -73,6 +76,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     _hasTailoredDocs = widget.job.hasTailoredDocs;
     _userFeedback = widget.job.userFeedback;
     _feedbackTags = widget.job.feedbackTags.toSet();
+    _feedbackReason = widget.job.feedbackReason;
+    _otherReasonController = TextEditingController(text: _feedbackReason);
     _isAdmin = widget.isAdmin ?? ApiService.isMasterAdmin;
     _fxRates = widget.fxRates.isNotEmpty
         ? Map<String, double>.from(widget.fxRates)
@@ -106,6 +111,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       _hasTailoredDocs = widget.job.hasTailoredDocs;
       _userFeedback = widget.job.userFeedback;
       _feedbackTags = widget.job.feedbackTags.toSet();
+      _feedbackReason = widget.job.feedbackReason;
+      _otherReasonController.text = _feedbackReason;
       _displayCurrency = widget.initialDisplayCurrency;
       if (widget.job.jobId.isNotEmpty) {
         _apiService.markJobAsViewed(widget.job.jobId);
@@ -113,23 +120,36 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     }
   }
 
+  @override
+  void dispose() {
+    _otherReasonController.dispose();
+    super.dispose();
+  }
+
   Future<void> _handleMatchFeedback(String clickedFeedback) async {
     final nextFeedback = _userFeedback == clickedFeedback ? '' : clickedFeedback;
     final previousFeedback = _userFeedback;
     final previousTags = Set<String>.from(_feedbackTags);
+    final previousReason = _feedbackReason;
     final nextTags = nextFeedback == 'bad' ? Set<String>.from(_feedbackTags) : <String>{};
+    final nextReason = nextFeedback == 'bad' ? _feedbackReason : '';
     final orderedTags = _badMatchReasonLabels.keys.where(nextTags.contains).toList();
     setState(() {
       _userFeedback = nextFeedback;
       _feedbackTags = nextTags;
+      _feedbackReason = nextReason;
+      if (nextFeedback != 'bad') {
+        _otherReasonController.clear();
+      }
       _isSubmittingFeedback = true;
     });
     widget.onFeedbackChanged?.call(nextFeedback);
-    widget.onFeedbackUpdated?.call(nextFeedback, orderedTags);
+    widget.onFeedbackUpdated?.call(nextFeedback, orderedTags, nextReason);
 
     final ok = await _apiService.submitMatchFeedback(
       widget.job.jobId,
       nextFeedback.isEmpty ? 'clear' : nextFeedback,
+      reason: nextReason,
       tags: orderedTags,
     );
     if (!mounted) return;
@@ -139,12 +159,14 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       if (!ok) {
         _userFeedback = previousFeedback;
         _feedbackTags = previousTags;
+        _feedbackReason = previousReason;
+        _otherReasonController.text = previousReason;
       }
     });
     if (!ok) {
       final restoredTags = _badMatchReasonLabels.keys.where(previousTags.contains).toList();
       widget.onFeedbackChanged?.call(previousFeedback);
-      widget.onFeedbackUpdated?.call(previousFeedback, restoredTags);
+      widget.onFeedbackUpdated?.call(previousFeedback, restoredTags, previousReason);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Failed to save AI calibration feedback'),
@@ -170,20 +192,30 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   Future<void> _toggleFeedbackTag(String tagKey) async {
     if (_userFeedback != 'bad' || _isSubmittingFeedback) return;
     final previousTags = Set<String>.from(_feedbackTags);
+    final previousReason = _feedbackReason;
     final nextTags = Set<String>.from(_feedbackTags);
+    var nextReason = _feedbackReason;
     if (!nextTags.add(tagKey)) {
       nextTags.remove(tagKey);
+      if (tagKey == 'other') {
+        nextReason = '';
+      }
     }
     final orderedTags = _badMatchReasonLabels.keys.where(nextTags.contains).toList();
     setState(() {
       _feedbackTags = nextTags;
+      _feedbackReason = nextReason;
+      if (tagKey == 'other' && !nextTags.contains('other')) {
+        _otherReasonController.clear();
+      }
       _isSubmittingFeedback = true;
     });
-    widget.onFeedbackUpdated?.call('bad', orderedTags);
+    widget.onFeedbackUpdated?.call('bad', orderedTags, nextReason);
 
     final ok = await _apiService.submitMatchFeedback(
       widget.job.jobId,
       'bad',
+      reason: nextReason,
       tags: orderedTags,
     );
     if (!mounted) return;
@@ -192,15 +224,70 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       _isSubmittingFeedback = false;
       if (!ok) {
         _feedbackTags = previousTags;
+        _feedbackReason = previousReason;
+        _otherReasonController.text = previousReason;
       }
     });
     if (!ok) {
       final restoredTags = _badMatchReasonLabels.keys.where(previousTags.contains).toList();
-      widget.onFeedbackUpdated?.call('bad', restoredTags);
+      widget.onFeedbackUpdated?.call('bad', restoredTags, previousReason);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Failed to save bad-match reason tag'),
           duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _saveOtherFeedbackReason() async {
+    if (_userFeedback != 'bad' || _isSubmittingFeedback) return;
+    final trimmedReason = _otherReasonController.text.trim();
+    final previousReason = _feedbackReason;
+    final previousTags = Set<String>.from(_feedbackTags);
+    final nextTags = Set<String>.from(_feedbackTags);
+    if (trimmedReason.isNotEmpty) {
+      nextTags.add('other');
+    }
+    final orderedTags = _badMatchReasonLabels.keys.where(nextTags.contains).toList();
+    setState(() {
+      _feedbackReason = trimmedReason;
+      _feedbackTags = nextTags;
+      _isSubmittingFeedback = true;
+    });
+    widget.onFeedbackUpdated?.call('bad', orderedTags, trimmedReason);
+
+    final ok = await _apiService.submitMatchFeedback(
+      widget.job.jobId,
+      'bad',
+      reason: trimmedReason,
+      tags: orderedTags,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isSubmittingFeedback = false;
+      if (!ok) {
+        _feedbackReason = previousReason;
+        _feedbackTags = previousTags;
+        _otherReasonController.text = previousReason;
+      }
+    });
+    if (!ok) {
+      final restoredTags = _badMatchReasonLabels.keys.where(previousTags.contains).toList();
+      widget.onFeedbackUpdated?.call('bad', restoredTags, previousReason);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to save explanation'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Saved custom reason for future AI matching'),
+          duration: Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
         ),
       );
     }
@@ -1174,6 +1261,51 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                   .map((entry) => _buildReasonTagPill(entry.key, entry.value))
                   .toList(),
             ),
+            if (_feedbackTags.contains('other') || _feedbackReason.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _otherReasonController,
+                      minLines: 1,
+                      maxLines: 2,
+                      maxLength: 500,
+                      onSubmitted: (_) => _saveOtherFeedbackReason(),
+                      style: const TextStyle(fontSize: 12),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        counterText: '',
+                        hintText: 'Why isn\'t this a match? (e.g. clearance required, agency role...)',
+                        hintStyle: const TextStyle(fontSize: 11.5),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        filled: true,
+                        fillColor: AppColors.surfaceContainerLow,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: const BorderSide(color: AppColors.outlineVariant),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: const BorderSide(color: AppColors.outlineVariant),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: _isSubmittingFeedback ? null : _saveOtherFeedbackReason,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      minimumSize: const Size(0, 36),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: const Text('Save', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ),
+            ],
           ],
         ],
       ),
