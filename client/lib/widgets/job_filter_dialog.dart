@@ -549,6 +549,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
         ),
         const SizedBox(height: 10),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             const Text(
               'Or custom:',
@@ -557,13 +558,13 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
             const SizedBox(width: 8),
             SizedBox(
               width: 80,
-              height: 36,
               child: TextField(
                 controller: _customTimeController,
                 keyboardType: TextInputType.number,
+                textAlignVertical: TextAlignVertical.center,
                 decoration: const InputDecoration(
                   hintText: 'e.g. 8',
-                  contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -578,6 +579,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
               value: _customUnit,
               isDense: true,
               underline: const SizedBox(),
+              alignment: AlignmentDirectional.centerStart,
               items: const [
                 DropdownMenuItem(value: 'hours', child: Text('hours ago', style: TextStyle(fontSize: 12))),
                 DropdownMenuItem(value: 'days', child: Text('days ago', style: TextStyle(fontSize: 12))),
