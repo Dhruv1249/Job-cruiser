@@ -50,12 +50,15 @@ class JobFilterDialog extends StatefulWidget {
           constraints: BoxConstraints(
             maxHeight: MediaQuery.of(sheetContext).size.height * 0.88,
           ),
-          child: JobFilterDialog(
-            initialFilterState: currentState,
-            onApply: (updated) {
-              onApply(updated);
-              Navigator.of(sheetContext).pop();
-            },
+          child: Material(
+            type: MaterialType.transparency,
+            child: JobFilterDialog(
+              initialFilterState: currentState,
+              onApply: (updated) {
+                onApply(updated);
+                Navigator.of(sheetContext).pop();
+              },
+            ),
           ),
         ),
       );

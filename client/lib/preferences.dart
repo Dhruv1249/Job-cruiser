@@ -2036,7 +2036,10 @@ class _SetPreferencesScreenState extends State<SetPreferencesScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          child,
+          Material(
+            type: MaterialType.transparency,
+            child: child,
+          ),
         ],
       ),
     );
