@@ -5,6 +5,7 @@ import 'main.dart' show AppColors;
 import 'models/scraper_telemetry_models.dart';
 import 'services/api_service.dart';
 import 'utils/file_download_helper.dart';
+import 'widgets/app_popup_menu_button.dart';
 import 'widgets/telemetry/ingestion_timeline_chart.dart';
 import 'widgets/telemetry/score_distribution_chart.dart';
 import 'widgets/telemetry/scraper_run_history_card.dart';
@@ -672,7 +673,7 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
                   color: AppColors.primary,
                 ),
               ),
-              PopupMenuButton<String>(
+              AppPopupMenuButton<String>(
                 tooltip: 'Export current keywords',
                 enabled: _masterKeywords.isNotEmpty && !_isExportingKeywords,
                 onSelected: (type) => _exportKeywords(type),

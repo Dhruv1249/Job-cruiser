@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../models/job_filter_state.dart';
+import 'app_popup_menu_button.dart';
 
 /// Compact, horizontal quick filter chip bar with mouse wheel, drag, and arrow navigation scrolling support.
 class JobFilterBar extends StatefulWidget {
@@ -240,7 +241,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
     if (isSalarySort) label = 'Sort: Salary ↓';
     if (isOldestSort) label = 'Sort: Oldest ↑';
 
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       tooltip: 'Change sorting order',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
@@ -336,7 +337,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
     if (scope == 'matched_only') label = 'Matched Only';
     if (scope == 'unmatched_only') label = 'Unmatched Only';
 
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       tooltip: 'Filter by match scope',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
@@ -394,7 +395,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
       label = '${widget.filterState.minScore}%-${widget.filterState.maxScore}%';
     }
 
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       tooltip: 'Filter by score range',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
@@ -474,7 +475,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
       }
     }
 
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       tooltip: 'Filter by posting date',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
@@ -549,7 +550,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
     if (isUnviewed) label = 'Unviewed';
     if (isViewed) label = 'Viewed';
 
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       tooltip: 'Filter by view status',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),
@@ -626,7 +627,7 @@ class _JobFilterBarState extends State<JobFilterBar> {
     final displayLabel = sourceLabels[widget.filterState.source.toLowerCase()] ??
         (widget.filterState.source == 'all' ? 'All Sources' : widget.filterState.source);
 
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       tooltip: 'Filter by job source',
       position: PopupMenuPosition.under,
       offset: const Offset(0, 6),

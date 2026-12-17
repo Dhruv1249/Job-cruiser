@@ -7,6 +7,7 @@ import '../services/api_service.dart';
 import '../preferences.dart' as preferences_page;
 import '../screens/tailored_documents_screen.dart';
 import '../utils/currency_converter.dart';
+import 'app_popup_menu_button.dart';
 import 'company_logo_avatar.dart';
 import 'job_description_renderer.dart';
 
@@ -912,7 +913,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
             ),
           ),
         ),
-        PopupMenuButton<String>(
+        AppPopupMenuButton<String>(
           tooltip: 'Pick any currency',
           position: PopupMenuPosition.under,
           offset: const Offset(0, 6),

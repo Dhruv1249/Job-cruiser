@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../services/api_service.dart';
 import '../widgets/tailoring_result_sheet.dart';
+import '../widgets/app_popup_menu_button.dart';
 import '../widgets/company_logo_avatar.dart';
 
 /// Represents a single tailored job entity grouping its tailored resume and cover letter.
@@ -314,7 +315,7 @@ class _TailoredJobCardState extends State<TailoredJobCard> {
                       ),
                     ),
                   if (widget.onDeleteBoth != null) ...[
-                    PopupMenuButton<String>(
+                    AppPopupMenuButton<String>(
                       icon: const Icon(Icons.more_vert, size: 20, color: AppColors.outline),
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(),
@@ -543,7 +544,7 @@ class _TailoredJobCardState extends State<TailoredJobCard> {
             ),
             child: const Text('View PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
           ),
-          PopupMenuButton<String>(
+          AppPopupMenuButton<String>(
             icon: const Icon(Icons.more_vert, size: 18, color: AppColors.outline),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),

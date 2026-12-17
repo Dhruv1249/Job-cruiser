@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../main.dart' show AppColors;
 import '../../models/scraper_telemetry_models.dart';
+import '../app_popup_menu_button.dart';
 
 /// Renders a comparative volume breakdown of jobs ingested across all scraping sources.
 class SourceVolumeChart extends StatefulWidget {
@@ -93,7 +94,7 @@ class _SourceVolumeChartState extends State<SourceVolumeChart> {
                   ],
                 ),
               ),
-              PopupMenuButton<String>(
+              AppPopupMenuButton<String>(
                 initialValue: _activeSortMode,
                 onSelected: (mode) => setState(() => _activeSortMode = mode),
                 itemBuilder: (context) => const [

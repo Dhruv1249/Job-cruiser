@@ -18,6 +18,7 @@ import 'services/api_service.dart';
 import 'services/fcm_service.dart';
 import 'services/update_checker_service.dart';
 import 'utils/currency_converter.dart';
+import 'widgets/app_popup_menu_button.dart';
 import 'widgets/company_logo_avatar.dart';
 import 'widgets/notifications_sheet.dart';
 import 'screens/tailored_documents_screen.dart' show TailoredDocumentsScreen;
@@ -1595,7 +1596,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                     SizedBox(
                       width: 26,
                       height: 26,
-                      child: PopupMenuButton<String>(
+                      child: AppPopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, size: 16, color: AppColors.outline),
                         padding: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),

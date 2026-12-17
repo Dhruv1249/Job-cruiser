@@ -4,6 +4,7 @@ import 'main.dart' show AppColors;
 import 'models/application.dart';
 import 'models/job.dart';
 import 'services/api_service.dart';
+import 'widgets/app_popup_menu_button.dart';
 import 'widgets/company_logo_avatar.dart';
 import 'details.dart' as details_page;
 
@@ -789,7 +790,7 @@ class _ApplicationTrackerPageState extends State<ApplicationTrackerPage> {
   }
 
   Widget _buildStatusDropdown(JobApplication app, Color statusColor) {
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       initialValue: app.status,
       onSelected: (newStatus) => _updateStatus(app, newStatus),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -888,7 +889,7 @@ class _ApplicationTrackerPageState extends State<ApplicationTrackerPage> {
   }
 
   Widget _buildMoreMenu(JobApplication app) {
-    return PopupMenuButton<String>(
+    return AppPopupMenuButton<String>(
       icon: const Icon(Icons.more_vert, size: 18, color: AppColors.onSurfaceVariant),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       onSelected: (action) {

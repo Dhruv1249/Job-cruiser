@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../main.dart' show AppColors;
 import '../../models/scraper_telemetry_models.dart';
+import '../app_popup_menu_button.dart';
 
 /// Renders a ranked leaderboard of job sources by AI matching quality and yield.
 class SourceQualityLeaderboard extends StatefulWidget {
@@ -91,7 +92,7 @@ class _SourceQualityLeaderboardState extends State<SourceQualityLeaderboard> {
                   ],
                 ),
               ),
-              PopupMenuButton<String>(
+              AppPopupMenuButton<String>(
                 initialValue: _activeSortMode,
                 onSelected: (mode) => setState(() => _activeSortMode = mode),
                 itemBuilder: (context) => const [
