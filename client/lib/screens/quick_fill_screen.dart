@@ -1313,7 +1313,6 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
                 ),
-                ),
                 onPressed: () {
                   setState(() {
                     _viewMode = QuickFillViewMode.allCards;

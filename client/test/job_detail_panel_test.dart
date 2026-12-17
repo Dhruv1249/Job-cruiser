@@ -17,7 +17,7 @@ class _FakeFeedbackApiService extends ApiService {
   Future<bool> checkIsMasterAdmin() async => false;
 
   @override
-  Future<void> markJobAsViewed(String jobId) async {}
+  Future<bool> markJobAsViewed(String jobId) async => true;
 
   @override
   Future<bool> submitMatchFeedback(
