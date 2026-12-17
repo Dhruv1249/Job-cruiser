@@ -1117,11 +1117,12 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
             crossAxisAlignment: WrapCrossAlignment.center,
             alignment: WrapAlignment.spaceBetween,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: const [
                   Icon(Icons.tune, size: 15, color: AppColors.secondary),
-                  SizedBox(width: 6),
                   Text(
                     'Fine-tune AI matching:',
                     style: TextStyle(
@@ -1153,26 +1154,26 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                   ),
                 ],
               ),
-              if (_userFeedback == 'bad') ...[
-                const SizedBox(height: 10),
-                const Text(
-                  'Why was this a bad match? (Optional — protects matching tech stacks from location/YoE/pay penalties)',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AppColors.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: _badMatchReasonLabels.entries
-                      .map((entry) => _buildReasonTagPill(entry.key, entry.value))
-                      .toList(),
-                ),
-              ],
             ],
           ),
+          if (_userFeedback == 'bad') ...[
+            const SizedBox(height: 10),
+            const Text(
+              'Why was this a bad match? (Optional — protects matching tech stacks from location/YoE/pay penalties)',
+              style: TextStyle(
+                fontSize: 11,
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _badMatchReasonLabels.entries
+                  .map((entry) => _buildReasonTagPill(entry.key, entry.value))
+                  .toList(),
+            ),
+          ],
         ],
       ),
     );

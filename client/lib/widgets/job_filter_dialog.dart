@@ -1119,28 +1119,34 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          TextButton.icon(
-            onPressed: _handleReset,
-            icon: const Icon(Icons.refresh, size: 16),
-            label: const Text('Reset All Defaults'),
-            style: TextButton.styleFrom(
-              foregroundColor: AppColors.onSurfaceVariant,
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            TextButton.icon(
+              onPressed: _handleReset,
+              icon: const Icon(Icons.refresh, size: 16),
+              label: const Text('Reset All Defaults'),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.onSurfaceVariant,
+              ),
             ),
-          ),
-          ElevatedButton(
-            onPressed: _handleApply,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ElevatedButton(
+              onPressed: _handleApply,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: const Text('Apply Filters', style: TextStyle(fontWeight: FontWeight.w700)),
             ),
-            child: const Text('Apply Filters', style: TextStyle(fontWeight: FontWeight.w700)),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
