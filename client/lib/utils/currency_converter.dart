@@ -199,10 +199,19 @@ class CurrencyConverter {
     }
   }
 
+  /// Formats a numeric value showing up to 2 decimal places when non-integer while omitting '.00'.
+  static String formatCleanNumber(double amount) {
+    final rounded = (amount * 100).round() / 100.0;
+    if ((rounded - rounded.roundToDouble()).abs() < 0.005) {
+      return rounded.round().toString();
+    }
+    return rounded.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '');
+  }
+
   /// Resolves a normalized pay period, inferring hourly/monthly/yearly from magnitude when missing.
   static String resolveEffectivePeriod({
-    int? minAmount,
-    int? maxAmount,
+    num? minAmount,
+    num? maxAmount,
     required String currency,
     String? period,
   }) {
@@ -246,20 +255,22 @@ class CurrencyConverter {
 
   /// Formats a single amount or min-max salary range in a specific currency and pay period.
   static String formatCompensation({
-    int? minAmount,
-    int? maxAmount,
+    num? minAmount,
+    num? maxAmount,
     required String currency,
     String? period,
   }) {
-    if ((minAmount == null || minAmount <= 0) && (maxAmount == null || maxAmount <= 0)) {
+    final minVal = minAmount?.toDouble();
+    final maxVal = maxAmount?.toDouble();
+    if ((minVal == null || minVal <= 0) && (maxVal == null || maxVal <= 0)) {
       return '';
     }
 
     final cleanCurrency = currency.toUpperCase().trim().isEmpty ? 'USD' : currency.toUpperCase().trim();
     final symbol = currencySymbol(cleanCurrency);
     final effectivePeriod = resolveEffectivePeriod(
-      minAmount: minAmount,
-      maxAmount: maxAmount,
+      minAmount: minVal,
+      maxAmount: maxVal,
       currency: cleanCurrency,
       period: period,
     );
@@ -270,12 +281,11 @@ class CurrencyConverter {
     final isDaily = effectivePeriod == 'daily';
     final isSubAnnual = isStipend || isMonthly || isHourly || isWeekly || isDaily;
 
-    String formatSingle(int amount) {
+    String formatSingle(double amount) {
       if (cleanCurrency == 'INR') {
         if (!isSubAnnual && amount >= 10000000) {
           final cr = amount / 10000000;
-          final str = (cr * 100).round() % 100 == 0 ? cr.toInt().toString() : cr.toStringAsFixed(2);
-          return '$symbol$str Cr';
+          return '$symbol${formatCleanNumber(cr)} Cr';
         }
         if (!isSubAnnual && amount >= 100000) {
           final lpa = amount / 100000;
@@ -287,24 +297,23 @@ class CurrencyConverter {
           final str = kVal % 1 == 0 ? kVal.toInt().toString() : kVal.toStringAsFixed(1);
           return '$symbol${str}k';
         }
-        return '$symbol$amount';
+        return '$symbol${formatCleanNumber(amount)}';
       }
 
       if (isHourly || isDaily) {
-        return '$symbol$amount';
+        return '$symbol${formatCleanNumber(amount)}';
       }
 
       if (amount >= 1000000) {
         final mVal = amount / 1000000;
-        final str = mVal % 1 == 0 ? mVal.toInt().toString() : mVal.toStringAsFixed(2);
-        return '$symbol${str}M';
+        return '$symbol${formatCleanNumber(mVal)}M';
       }
       if (amount >= 1000) {
         final kVal = amount / 1000;
         final str = kVal % 1 == 0 ? kVal.toInt().toString() : kVal.toStringAsFixed(1);
         return '$symbol${str}k';
       }
-      return '$symbol$amount';
+      return '$symbol${formatCleanNumber(amount)}';
     }
 
     String periodSuffix = '/yr';
@@ -320,17 +329,17 @@ class CurrencyConverter {
       periodSuffix = '/mo';
     }
 
-    if (minAmount != null && minAmount > 0 && maxAmount != null && maxAmount > 0) {
-      if (minAmount == maxAmount) {
-        final formatted = formatSingle(minAmount);
+    if (minVal != null && minVal > 0 && maxVal != null && maxVal > 0) {
+      if ((minVal - maxVal).abs() < 0.005) {
+        final formatted = formatSingle(minVal);
         if (formatted.endsWith('LPA') || formatted.endsWith('Cr') || periodSuffix.isEmpty) {
           return formatted;
         }
         return '$formatted$periodSuffix';
       }
 
-      final formattedMin = formatSingle(minAmount);
-      final formattedMax = formatSingle(maxAmount);
+      final formattedMin = formatSingle(minVal);
+      final formattedMax = formatSingle(maxVal);
       if (fMinEndsLpa(formattedMin, formattedMax)) {
         final minNum = formattedMin.replaceAll(' LPA', '');
         return '$minNum - $formattedMax';
@@ -341,16 +350,16 @@ class CurrencyConverter {
       return '$formattedMin - $formattedMax$periodSuffix';
     }
 
-    if (minAmount != null && minAmount > 0) {
-      final formatted = formatSingle(minAmount);
+    if (minVal != null && minVal > 0) {
+      final formatted = formatSingle(minVal);
       if (formatted.endsWith('LPA') || formatted.endsWith('Cr') || periodSuffix.isEmpty) {
         return '$formatted+';
       }
       return '$formatted+$periodSuffix';
     }
 
-    if (maxAmount != null && maxAmount > 0) {
-      final formatted = formatSingle(maxAmount);
+    if (maxVal != null && maxVal > 0) {
+      final formatted = formatSingle(maxVal);
       if (formatted.endsWith('LPA') || formatted.endsWith('Cr') || periodSuffix.isEmpty) {
         return 'Up to $formatted';
       }
@@ -364,8 +373,8 @@ class CurrencyConverter {
 
   /// Formats a job salary in either its original currency or converted on the fly into [targetCurrency].
   static CurrencyDisplayResult formatJobSalary({
-    required int? salaryMin,
-    required int? salaryMax,
+    required num? salaryMin,
+    required num? salaryMax,
     required String originalCurrency,
     String? salaryPeriod,
     String? targetCurrency,
@@ -404,22 +413,22 @@ class CurrencyConverter {
       period: salaryPeriod,
     );
 
-    final convertedMin = (salaryMin != null && salaryMin > 0)
-        ? convertAmount(
-            amount: salaryMin.toDouble(),
-            fromCurrency: origCode,
-            toCurrency: cleanTarget,
-            rates: rates,
-          ).round()
-        : null;
-    final convertedMax = (salaryMax != null && salaryMax > 0)
-        ? convertAmount(
-            amount: salaryMax.toDouble(),
-            fromCurrency: origCode,
-            toCurrency: cleanTarget,
-            rates: rates,
-          ).round()
-        : null;
+    double? convertPreservingPrecision(num? amount) {
+      if (amount == null || amount <= 0) return null;
+      final converted = convertAmount(
+        amount: amount.toDouble(),
+        fromCurrency: origCode,
+        toCurrency: cleanTarget,
+        rates: rates,
+      );
+      if (effectivePeriod == 'hourly' || effectivePeriod == 'daily') {
+        return (converted * 100).round() / 100.0;
+      }
+      return converted.roundToDouble();
+    }
+
+    final convertedMin = convertPreservingPrecision(salaryMin);
+    final convertedMax = convertPreservingPrecision(salaryMax);
 
     final convertedText = formatCompensation(
       minAmount: convertedMin,

@@ -530,6 +530,50 @@ func TestGeminiBatchMatchParsingNotificationCriteriaAndSalary(t *testing.T) {
 }
 
 /*
+TestBatchMatchResponseDecimalNumbers verifies decimal hourly wages and fractional scores unmarshal cleanly instead of failing the batch.
+*/
+func TestBatchMatchResponseDecimalNumbers(t *testing.T) {
+	payload := `{
+		"results": [
+			{
+				"job_id": "job-decimal-1",
+				"user_id": "user-1",
+				"match_score": 84.6,
+				"match_reasoning": "Strong Go skills with hourly contract pay.",
+				"inferred_required_yoe": 2.4,
+				"standardized_location": "Remote (US)",
+				"work_model": "remote",
+				"is_matched": true,
+				"notification_criteria_met": true,
+				"salary_min": 30.21,
+				"salary_max": 41.62,
+				"salary_currency": "USD",
+				"salary_period": "hourly",
+				"employment_type": "contract"
+			}
+		]
+	}`
+
+	var parsed services.BatchMatchResponse
+	if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+		t.Fatalf("expected decimal hourly wage JSON to unmarshal cleanly, got error: %v", err)
+	}
+	if len(parsed.Results) != 1 {
+		t.Fatalf("expected 1 parsed result, got %d", len(parsed.Results))
+	}
+	item := parsed.Results[0]
+	if item.MatchScore != 85 || item.InferredRequiredYoE != 2 {
+		t.Fatalf("expected rounded score=85 and yoe=2, got score=%d yoe=%d", item.MatchScore, item.InferredRequiredYoE)
+	}
+	if item.SalaryMin == nil || *item.SalaryMin != 30.21 {
+		t.Fatalf("expected exact decimal salary_min 30.21, got %v", item.SalaryMin)
+	}
+	if item.SalaryMax == nil || *item.SalaryMax != 41.62 {
+		t.Fatalf("expected exact decimal salary_max 41.62, got %v", item.SalaryMax)
+	}
+}
+
+/*
 TestAIMatcherStrictTwoDayCutoffAndOriginalCurrencyPrompt verifies matcher queries cap jobs at 2 days and prompt forbids currency conversion.
 */
 func TestAIMatcherStrictTwoDayCutoffAndOriginalCurrencyPrompt(t *testing.T) {

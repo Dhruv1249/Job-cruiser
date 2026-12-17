@@ -149,5 +149,35 @@ void main() {
 
       expect(CurrencyConverter.effectiveAnnualUSDFromJob(legacyInrJob, sampleRates), equals(20000));
     });
+
+    test('formats decimal compensation only when fractional part is non-zero (.00 omitted)', () {
+      expect(
+        CurrencyConverter.formatCompensation(
+          minAmount: 30.21,
+          maxAmount: 41.62,
+          currency: 'USD',
+          period: 'hourly',
+        ),
+        equals('\$30.21 - \$41.62/hr'),
+      );
+      expect(
+        CurrencyConverter.formatCompensation(
+          minAmount: 50.00,
+          maxAmount: 50.00,
+          currency: 'USD',
+          period: 'hourly',
+        ),
+        equals('\$50/hr'),
+      );
+      expect(
+        CurrencyConverter.formatCompensation(
+          minAmount: 41.50,
+          maxAmount: 45.00,
+          currency: 'USD',
+          period: 'hourly',
+        ),
+        equals('\$41.5 - \$45/hr'),
+      );
+    });
   });
 }

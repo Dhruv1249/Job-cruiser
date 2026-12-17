@@ -49,8 +49,8 @@ type MatchedJobResponse struct {
 	MatchReasoning    string   `json:"match_reasoning"`
 	TechStack         []string `json:"tech_stack"`
 	IsMatched         bool     `json:"is_matched"`
-	SalaryMin         *int     `json:"salary_min"`
-	SalaryMax         *int     `json:"salary_max"`
+	SalaryMin         *float64 `json:"salary_min"`
+	SalaryMax         *float64 `json:"salary_max"`
 	Currency          string   `json:"currency"`
 	SalaryPeriod      *string  `json:"salary_period"`
 	EmploymentType    *string  `json:"employment_type"`
@@ -634,8 +634,10 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 		if job.SalaryMin == nil && job.SalaryMax == nil {
 			salMin, salMax := utils.ExtractSalaryFromText(job.RawDescription)
 			if salMin != nil && salMax != nil {
-				job.SalaryMin = salMin
-				job.SalaryMax = salMax
+				minFloat := float64(*salMin)
+				maxFloat := float64(*salMax)
+				job.SalaryMin = &minFloat
+				job.SalaryMax = &maxFloat
 			}
 		}
 		populateJobUSDSalariesOnTheFly(&job, fxRates)
@@ -1216,7 +1218,7 @@ func populateJobUSDSalariesOnTheFly(job *MatchedJobResponse, fxRates map[string]
 	if job.SalaryPeriod != nil && strings.TrimSpace(*job.SalaryPeriod) != "" {
 		period = strings.TrimSpace(*job.SalaryPeriod)
 	} else {
-		refVal := 0
+		refVal := 0.0
 		if job.SalaryMax != nil && *job.SalaryMax > 0 {
 			refVal = *job.SalaryMax
 		} else if job.SalaryMin != nil && *job.SalaryMin > 0 {
@@ -1249,13 +1251,13 @@ func populateJobUSDSalariesOnTheFly(job *MatchedJobResponse, fxRates map[string]
 		}
 	}
 	if job.SalaryMin != nil && *job.SalaryMin > 0 && (job.SalaryMinUSD == nil || *job.SalaryMinUSD <= 0) {
-		usd := services.NormalizeAnnualSalaryToUSD(*job.SalaryMin, currency, period, fxRates)
+		usd := services.NormalizeAnnualSalaryFromFloatToUSD(*job.SalaryMin, currency, period, fxRates)
 		if usd > 0 {
 			job.SalaryMinUSD = &usd
 		}
 	}
 	if job.SalaryMax != nil && *job.SalaryMax > 0 && (job.SalaryMaxUSD == nil || *job.SalaryMaxUSD <= 0) {
-		usd := services.NormalizeAnnualSalaryToUSD(*job.SalaryMax, currency, period, fxRates)
+		usd := services.NormalizeAnnualSalaryFromFloatToUSD(*job.SalaryMax, currency, period, fxRates)
 		if usd > 0 {
 			job.SalaryMaxUSD = &usd
 		}

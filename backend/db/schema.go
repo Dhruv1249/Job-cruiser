@@ -165,8 +165,8 @@ var schemaQueries = []string{
 		company_id UUID REFERENCES companies(id) ON DELETE CASCADE,
 		title TEXT NOT NULL,
 		location TEXT,
-		salary_min INTEGER,
-		salary_max INTEGER,
+		salary_min DOUBLE PRECISION,
+		salary_max DOUBLE PRECISION,
 		currency VARCHAR(10) DEFAULT 'USD',
 		experience_required TEXT,
 		job_type VARCHAR(20),
@@ -476,6 +476,17 @@ var schemaQueries = []string{
 	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS inferred_required_yoe INTEGER;`,
 	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_min_usd INTEGER;`,
 	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS salary_max_usd INTEGER;`,
+	`DO $$
+	BEGIN
+		IF EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_name = 'jobs' AND column_name = 'salary_min' AND data_type = 'integer'
+		) THEN
+			ALTER TABLE jobs
+				ALTER COLUMN salary_min TYPE DOUBLE PRECISION USING salary_min::double precision,
+				ALTER COLUMN salary_max TYPE DOUBLE PRECISION USING salary_max::double precision;
+		END IF;
+	END $$;`,
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS notification_criteria_met BOOLEAN DEFAULT true;`,
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS user_feedback VARCHAR(20) DEFAULT '';`,
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS feedback_reason TEXT DEFAULT '';`,

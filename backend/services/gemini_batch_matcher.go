@@ -43,8 +43,8 @@ var GeminiBatchJobMatchSchemaJSON = `{
           "work_model": {"type": "string"},
           "is_matched": {"type": "boolean"},
           "notification_criteria_met": {"type": "boolean"},
-          "salary_min": {"type": "integer", "nullable": true},
-          "salary_max": {"type": "integer", "nullable": true},
+          "salary_min": {"type": "number", "nullable": true},
+          "salary_max": {"type": "number", "nullable": true},
           "salary_currency": {"type": "string", "nullable": true},
           "salary_period": {"type": "string", "nullable": true},
           "employment_type": {"type": "string", "nullable": true}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -178,20 +179,60 @@ type JobSnippetData struct {
 
 // BatchMatchResultItem encapsulates an evaluated job match output for a specific candidate.
 type BatchMatchResultItem struct {
-	JobID                   string  `json:"job_id"`
-	UserID                  string  `json:"user_id"`
-	MatchScore              int     `json:"match_score"`
-	MatchReasoning          string  `json:"match_reasoning"`
-	InferredRequiredYoE     int     `json:"inferred_required_yoe"`
-	StandardizedLocation    string  `json:"standardized_location"`
-	WorkModel               string  `json:"work_model"`
-	IsMatched               bool    `json:"is_matched"`
-	NotificationCriteriaMet bool    `json:"notification_criteria_met"`
-	SalaryMin               *int    `json:"salary_min"`
-	SalaryMax               *int    `json:"salary_max"`
-	SalaryCurrency          *string `json:"salary_currency"`
-	SalaryPeriod            *string `json:"salary_period"`
-	EmploymentType          *string `json:"employment_type"`
+	JobID                   string   `json:"job_id"`
+	UserID                  string   `json:"user_id"`
+	MatchScore              int      `json:"match_score"`
+	MatchReasoning          string   `json:"match_reasoning"`
+	InferredRequiredYoE     int      `json:"inferred_required_yoe"`
+	StandardizedLocation    string   `json:"standardized_location"`
+	WorkModel               string   `json:"work_model"`
+	IsMatched               bool     `json:"is_matched"`
+	NotificationCriteriaMet bool     `json:"notification_criteria_met"`
+	SalaryMin               *float64 `json:"salary_min"`
+	SalaryMax               *float64 `json:"salary_max"`
+	SalaryCurrency          *string  `json:"salary_currency"`
+	SalaryPeriod            *string  `json:"salary_period"`
+	EmploymentType          *string  `json:"employment_type"`
+}
+
+/*
+UnmarshalJSON parses a batch evaluation entry while accepting both integer and decimal JSON numbers cleanly.
+*/
+func (item *BatchMatchResultItem) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		JobID                   string   `json:"job_id"`
+		UserID                  string   `json:"user_id"`
+		MatchScore              float64  `json:"match_score"`
+		MatchReasoning          string   `json:"match_reasoning"`
+		InferredRequiredYoE     float64  `json:"inferred_required_yoe"`
+		StandardizedLocation    string   `json:"standardized_location"`
+		WorkModel               string   `json:"work_model"`
+		IsMatched               bool     `json:"is_matched"`
+		NotificationCriteriaMet bool     `json:"notification_criteria_met"`
+		SalaryMin               *float64 `json:"salary_min"`
+		SalaryMax               *float64 `json:"salary_max"`
+		SalaryCurrency          *string  `json:"salary_currency"`
+		SalaryPeriod            *string  `json:"salary_period"`
+		EmploymentType          *string  `json:"employment_type"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	item.JobID = raw.JobID
+	item.UserID = raw.UserID
+	item.MatchScore = int(math.Round(raw.MatchScore))
+	item.MatchReasoning = raw.MatchReasoning
+	item.InferredRequiredYoE = int(math.Round(raw.InferredRequiredYoE))
+	item.StandardizedLocation = raw.StandardizedLocation
+	item.WorkModel = raw.WorkModel
+	item.IsMatched = raw.IsMatched
+	item.NotificationCriteriaMet = raw.NotificationCriteriaMet
+	item.SalaryMin = raw.SalaryMin
+	item.SalaryMax = raw.SalaryMax
+	item.SalaryCurrency = raw.SalaryCurrency
+	item.SalaryPeriod = raw.SalaryPeriod
+	item.EmploymentType = raw.EmploymentType
+	return nil
 }
 
 // BatchMatchResponse defines the structured JSON array envelope emitted by AI matching engines.
@@ -240,8 +281,8 @@ func buildBatchJobMatchSchema(expectedCount int) map[string]any {
 						"work_model":                map[string]any{"type": "string"},
 						"is_matched":                map[string]any{"type": "boolean"},
 						"notification_criteria_met": map[string]any{"type": "boolean"},
-						"salary_min":                map[string]any{"type": []string{"integer", "null"}},
-						"salary_max":                map[string]any{"type": []string{"integer", "null"}},
+						"salary_min":                map[string]any{"type": []string{"number", "null"}},
+						"salary_max":                map[string]any{"type": []string{"number", "null"}},
 						"salary_currency":           map[string]any{"type": []string{"string", "null"}},
 						"salary_period":             map[string]any{"type": []string{"string", "null"}},
 						"employment_type":           map[string]any{"type": []string{"string", "null"}},
@@ -1459,8 +1500,8 @@ SCHEMA FORMAT:
       "work_model": "<remote|hybrid|onsite>",
       "is_matched": <true|false>,
       "notification_criteria_met": <true|false>,
-      "salary_min": <integer or null>,
-      "salary_max": <integer or null>,
+      "salary_min": <number or null>,
+      "salary_max": <number or null>,
       "salary_currency": <3-letter ISO currency code in original listing currency e.g. "USD", "INR", "EUR", "GBP", "CAD", "SGD", or null>,
       "salary_period": <"yearly"|"monthly"|"stipend"|"hourly"|"weekly"|"daily"|null>,
       "employment_type": <"full_time"|"intern"|"intern_ppo"|"contract"|"part_time"|"freelance"|null>
@@ -1534,10 +1575,10 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
 
 7. SALARY & EMPLOYMENT TYPE EXTRACTION RULES:
    - "salary_min" and "salary_max":
-     * Values MUST be integer numbers without formatting, currency symbols, commas, or abbreviations (e.g. 120000, 150000, 25000).
+     * Values MUST be plain numeric amounts without formatting, currency symbols, commas, or abbreviations (e.g. 120000, 150000, 25000, or exact decimals like 41.62 for hourly wages).
      * NEVER convert salaries into USD or any other currency when populating "salary_min", "salary_max", and "salary_currency". Always record the EXACT original currency stated in the job listing (e.g. keep INR jobs in INR, EUR jobs in EUR, GBP jobs in GBP, USD jobs in USD).
-     * If Indian compensation is given in LPA (e.g. 12 LPA, 15-20 LPA), record the full annual INR integer (12 LPA -> 1200000, 15-20 LPA -> salary_min: 1500000, salary_max: 2000000), salary_currency: "INR", salary_period: "yearly".
-     * If a single exact number is given (e.g. "$120k/year", "₹25,000/month", "$45/hr"), set both salary_min and salary_max to that exact integer in the original currency.
+     * If Indian compensation is given in LPA (e.g. 12 LPA, 15-20 LPA), record the full annual INR number (12 LPA -> 1200000, 15-20 LPA -> salary_min: 1500000, salary_max: 2000000), salary_currency: "INR", salary_period: "yearly".
+     * If a single exact number is given (e.g. "$120k/year", "₹25,000/month", "$45.50/hr"), set both salary_min and salary_max to that exact numeric amount in the original currency.
      * Extract stipends for internships carefully: Look for "Stipend: Up to ₹10,000", "₹15,000/month", "Stipend: 25k/month", etc. Set salary_min and salary_max to the integer (e.g. 10000), salary_currency to exact listing currency (e.g. "INR"), and salary_period to "stipend" or "monthly".
      * If unpaid, volunteer, equity-only, or no numerical salary is found in the JD: set "salary_min", "salary_max", "salary_currency", and "salary_period" strictly to null.
    - "salary_currency": Exact 3-letter ISO code from the listing ("USD", "INR", "EUR", "GBP", "CAD", "SGD", "AUD", "JPY", "AED", "CHF", etc.). Null if no salary.
@@ -2250,8 +2291,8 @@ func updateJobExtractedMetadataWithRates(
 	jobID string,
 	standardizedLocation string,
 	workModel string,
-	salaryMin *int,
-	salaryMax *int,
+	salaryMin *float64,
+	salaryMax *float64,
 	salaryCurrency *string,
 	salaryPeriod *string,
 	employmentType *string,
@@ -2292,21 +2333,21 @@ func updateJobExtractedMetadataWithRates(
 		cleanEmploymentType = &trimmed
 	}
 
-	var cleanMinSalary *int
+	var cleanMinSalary *float64
 	var cleanMinUSD *int
 	if salaryMin != nil && *salaryMin > 0 {
 		cleanMinSalary = salaryMin
-		usdVal := NormalizeAnnualSalaryToUSD(*salaryMin, effectiveCurrency, effectivePeriod, fxRates)
+		usdVal := NormalizeAnnualSalaryFromFloatToUSD(*salaryMin, effectiveCurrency, effectivePeriod, fxRates)
 		if usdVal > 0 {
 			cleanMinUSD = &usdVal
 		}
 	}
 
-	var cleanMaxSalary *int
+	var cleanMaxSalary *float64
 	var cleanMaxUSD *int
 	if salaryMax != nil && *salaryMax > 0 {
 		cleanMaxSalary = salaryMax
-		usdVal := NormalizeAnnualSalaryToUSD(*salaryMax, effectiveCurrency, effectivePeriod, fxRates)
+		usdVal := NormalizeAnnualSalaryFromFloatToUSD(*salaryMax, effectiveCurrency, effectivePeriod, fxRates)
 		if usdVal > 0 {
 			cleanMaxUSD = &usdVal
 		}
@@ -2316,8 +2357,8 @@ func updateJobExtractedMetadataWithRates(
 		UPDATE jobs
 		SET location = CASE WHEN $1 <> '' THEN $1 ELSE location END,
 		    is_remote = CASE WHEN $2 THEN true ELSE is_remote END,
-		    salary_min = CASE WHEN $3::integer IS NOT NULL THEN $3 ELSE salary_min END,
-		    salary_max = CASE WHEN $4::integer IS NOT NULL THEN $4 ELSE salary_max END,
+		    salary_min = CASE WHEN $3::double precision IS NOT NULL THEN $3 ELSE salary_min END,
+		    salary_max = CASE WHEN $4::double precision IS NOT NULL THEN $4 ELSE salary_max END,
 		    currency = CASE WHEN $5::text IS NOT NULL THEN $5 ELSE currency END,
 		    salary_period = CASE WHEN $6::text IS NOT NULL THEN $6 ELSE salary_period END,
 		    employment_type = CASE WHEN $7::text IS NOT NULL THEN $7 ELSE employment_type END,
@@ -2353,8 +2394,8 @@ func updateJobExtractedMetadata(
 	jobID string,
 	standardizedLocation string,
 	workModel string,
-	salaryMin *int,
-	salaryMax *int,
+	salaryMin *float64,
+	salaryMax *float64,
 	salaryCurrency *string,
 	salaryPeriod *string,
 	employmentType *string,
@@ -2439,8 +2480,8 @@ func notifyUserOnHighMatch(
 		jobTitle       string
 		companyName    string
 		employmentType string
-		salaryMin      int
-		salaryMax      int
+		salaryMin      float64
+		salaryMax      float64
 		salaryPeriod   string
 		salaryCurrency string
 		rawDescription string
@@ -2477,8 +2518,8 @@ func notifyUserOnHighMatch(
 		profile.NotificationPromptCriteria,
 		jobTitle,
 		employmentType,
-		salaryMin,
-		salaryMax,
+		int(math.Round(salaryMin)),
+		int(math.Round(salaryMax)),
 		salaryPeriod,
 		salaryCurrency,
 		rawDescription,

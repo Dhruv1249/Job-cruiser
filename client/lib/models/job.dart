@@ -57,8 +57,8 @@ class MatchedJob {
   final String matchReasoning;
   final List<String> techStack;
   final bool isMatched;
-  final int? salaryMin;
-  final int? salaryMax;
+  final double? salaryMin;
+  final double? salaryMax;
   final String currency;
   final String? salaryPeriod;
   final String? employmentType;
@@ -187,8 +187,8 @@ class MatchedJob {
       matchReasoning: json['match_reasoning'] as String? ?? '',
       techStack: parsedTechStack,
       isMatched: json['is_matched'] as bool? ?? false,
-      salaryMin: json['salary_min'] as int?,
-      salaryMax: json['salary_max'] as int?,
+      salaryMin: (json['salary_min'] as num?)?.toDouble(),
+      salaryMax: (json['salary_max'] as num?)?.toDouble(),
       currency: json['currency'] as String? ?? 'USD',
       salaryPeriod: json['salary_period'] as String?,
       employmentType: json['employment_type'] as String? ?? json['job_type'] as String?,

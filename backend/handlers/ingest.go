@@ -41,8 +41,8 @@ type IngestJobPayload struct {
 	Seniority       string      `json:"seniority"`
 	Summary         string      `json:"summary"`
 	TechStack       []string    `json:"tech_stack"`
-	SalaryMin       int         `json:"salary_min"`
-	SalaryMax       int         `json:"salary_max"`
+	SalaryMin       float64     `json:"salary_min"`
+	SalaryMax       float64     `json:"salary_max"`
 	Currency        string      `json:"currency"`
 }
 
@@ -108,8 +108,8 @@ type NormalizedIngestJob struct {
 	TagsText       string
 	Description    string
 	JobType        string
-	SalaryMin      *int
-	SalaryMax      *int
+	SalaryMin      *float64
+	SalaryMax      *float64
 	Currency       string
 }
 
@@ -175,7 +175,7 @@ func PrepareNormalizedIngestJobs(jobs []IngestJobPayload) []NormalizedIngestJob 
 			jobType = "Contract"
 		}
 
-		var salMinParam, salMaxParam *int
+		var salMinParam, salMaxParam *float64
 		if job.SalaryMin > 0 {
 			val := job.SalaryMin
 			salMinParam = &val
@@ -187,8 +187,10 @@ func PrepareNormalizedIngestJobs(jobs []IngestJobPayload) []NormalizedIngestJob 
 		if salMinParam == nil && salMaxParam == nil && cleanDescription != "" {
 			extractedMin, extractedMax := utils.ExtractSalaryFromText(cleanDescription)
 			if extractedMin != nil && extractedMax != nil {
-				salMinParam = extractedMin
-				salMaxParam = extractedMax
+				minFloat := float64(*extractedMin)
+				maxFloat := float64(*extractedMax)
+				salMinParam = &minFloat
+				salMaxParam = &maxFloat
 			}
 		}
 
@@ -519,8 +521,8 @@ func bulkInsertNewJobs(ctx context.Context, tx pgx.Tx, jobs []NormalizedIngestJo
 	tagsTexts := make([]string, len(jobs))
 	descriptions := make([]string, len(jobs))
 	jobTypes := make([]string, len(jobs))
-	salMins := make([]*int, len(jobs))
-	salMaxs := make([]*int, len(jobs))
+	salMins := make([]*float64, len(jobs))
+	salMaxs := make([]*float64, len(jobs))
 	currencies := make([]string, len(jobs))
 
 	for i, job := range jobs {
@@ -581,8 +583,8 @@ func bulkInsertNewJobs(ctx context.Context, tx pgx.Tx, jobs []NormalizedIngestJo
 			$9::text[],
 			$10::text[],
 			$11::text[],
-			$12::int4[],
-			$13::int4[],
+			$12::float8[],
+			$13::float8[],
 			$14::text[]
 		) AS b(
 			company_id, company_name, title, location, is_remote, source, url,

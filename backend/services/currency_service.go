@@ -228,40 +228,54 @@ func ConvertCurrencyAmount(amount float64, fromCurrency string, toCurrency strin
 }
 
 /*
-AnnualizeSalaryAmount converts daily, hourly, weekly, monthly, or stipend compensation into an annual figure in the same currency.
+AnnualizeSalaryFloat converts daily, hourly, weekly, monthly, or stipend compensation into an annual figure in the same currency.
 */
-func AnnualizeSalaryAmount(amount int, salaryPeriod string) float64 {
+func AnnualizeSalaryFloat(amount float64, salaryPeriod string) float64 {
 	if amount <= 0 {
 		return 0
 	}
 	normalizedPeriod := strings.ToLower(strings.TrimSpace(salaryPeriod))
 	switch normalizedPeriod {
 	case "hourly", "hour", "hr":
-		return float64(amount) * 2080.0
+		return amount * 2080.0
 	case "daily", "day", "per_day", "per day":
-		return float64(amount) * 260.0
+		return amount * 260.0
 	case "weekly", "week", "wk":
-		return float64(amount) * 52.0
+		return amount * 52.0
 	case "monthly", "month", "mo", "stipend":
-		return float64(amount) * 12.0
+		return amount * 12.0
 	default:
-		return float64(amount)
+		return amount
 	}
+}
+
+/*
+AnnualizeSalaryAmount converts daily, hourly, weekly, monthly, or stipend integer compensation into an annual figure in the same currency.
+*/
+func AnnualizeSalaryAmount(amount int, salaryPeriod string) float64 {
+	return AnnualizeSalaryFloat(float64(amount), salaryPeriod)
+}
+
+/*
+NormalizeAnnualSalaryFromFloatToUSD converts decimal or whole compensation with any currency and period into an annualized USD integer.
+*/
+func NormalizeAnnualSalaryFromFloatToUSD(amount float64, currency string, salaryPeriod string, rates map[string]float64) int {
+	if amount <= 0 {
+		return 0
+	}
+	annualInCurrency := AnnualizeSalaryFloat(amount, salaryPeriod)
+	if len(rates) == 0 {
+		rates = defaultFallbackFXRates()
+	}
+	usdFloat := ConvertCurrencyAmount(annualInCurrency, currency, "USD", rates)
+	return int(math.Round(usdFloat))
 }
 
 /*
 NormalizeAnnualSalaryToUSD converts compensation with any currency and period into an annualized USD integer.
 */
 func NormalizeAnnualSalaryToUSD(amount int, currency string, salaryPeriod string, rates map[string]float64) int {
-	if amount <= 0 {
-		return 0
-	}
-	annualInCurrency := AnnualizeSalaryAmount(amount, salaryPeriod)
-	if len(rates) == 0 {
-		rates = defaultFallbackFXRates()
-	}
-	usdFloat := ConvertCurrencyAmount(annualInCurrency, currency, "USD", rates)
-	return int(math.Round(usdFloat))
+	return NormalizeAnnualSalaryFromFloatToUSD(float64(amount), currency, salaryPeriod, rates)
 }
 
 /*

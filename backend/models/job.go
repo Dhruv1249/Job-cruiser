@@ -11,8 +11,8 @@ type Job struct {
 	Company            string    `json:"company"`
 	Title              string    `json:"title"`
 	Location           *string   `json:"location"`
-	SalaryMin          *int      `json:"salary_min"`
-	SalaryMax          *int      `json:"salary_max"`
+	SalaryMin          *float64  `json:"salary_min"`
+	SalaryMax          *float64  `json:"salary_max"`
 	Currency           *string   `json:"currency"`
 	SalaryPeriod       *string   `json:"salary_period"`
 	EmploymentType     *string   `json:"employment_type"`
