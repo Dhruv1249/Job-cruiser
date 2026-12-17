@@ -2,7 +2,36 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/models/job.dart';
+import 'package:flutter_app/services/api_service.dart';
 import 'package:flutter_app/widgets/job_detail_panel.dart';
+
+class _FakeFeedbackApiService extends ApiService {
+  String lastFeedback = '';
+  List<String> lastTags = const [];
+  int submitCallCount = 0;
+
+  @override
+  Future<Map<String, double>> fetchCurrencyRates() async => const {};
+
+  @override
+  Future<bool> checkIsMasterAdmin() async => false;
+
+  @override
+  Future<void> markJobAsViewed(String jobId) async {}
+
+  @override
+  Future<bool> submitMatchFeedback(
+    String jobId,
+    String feedback, {
+    String reason = '',
+    List<String> tags = const [],
+  }) async {
+    submitCallCount++;
+    lastFeedback = feedback;
+    lastTags = List<String>.from(tags);
+    return true;
+  }
+}
 
 void main() {
   setUp(() {
@@ -119,17 +148,24 @@ void main() {
       expect(find.text('Tailor Application'), findsNothing);
     });
 
-    testWidgets('renders Good Match and Bad Match fine-tuning feedback buttons and toggles state', (tester) async {
+    testWidgets('renders Good Match and Bad Match fine-tuning feedback buttons, toggles state, and edits constraint tags', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1100, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
+      final fakeApiService = _FakeFeedbackApiService();
       String? capturedFeedback;
+      List<String> capturedTags = const [];
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: JobDetailPanel(
               job: sampleJob,
+              apiService: fakeApiService,
               onFeedbackChanged: (val) => capturedFeedback = val,
+              onFeedbackUpdated: (val, tags) {
+                capturedFeedback = val;
+                capturedTags = tags;
+              },
             ),
           ),
         ),
@@ -139,16 +175,43 @@ void main() {
       expect(find.text('Fine-tune AI matching:'), findsOneWidget);
       expect(find.text('Good Match'), findsOneWidget);
       expect(find.text('Bad Match'), findsOneWidget);
+      expect(find.text('Location / Visa'), findsNothing);
 
       await tester.tap(find.text('Good Match'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(capturedFeedback, equals('good'));
+      expect(fakeApiService.lastFeedback, equals('good'));
+      expect(fakeApiService.lastTags, isEmpty);
+      expect(find.text('Location / Visa'), findsNothing);
 
       await tester.tap(find.text('Bad Match'));
-      await tester.pump();
-      expect(capturedFeedback, equals('bad'));
-
       await tester.pumpAndSettle();
+      expect(capturedFeedback, equals('bad'));
+      expect(fakeApiService.lastFeedback, equals('bad'));
+      expect(find.text('Location / Visa'), findsOneWidget);
+      expect(find.text('Too Senior / YoE'), findsOneWidget);
+      expect(find.text('Low Pay'), findsOneWidget);
+      expect(find.text('Intern / Freelance / Type'), findsOneWidget);
+      expect(find.text('Wrong Role / Domain'), findsOneWidget);
+      expect(find.text('Stack Mismatch'), findsOneWidget);
+
+      await tester.tap(find.text('Location / Visa'));
+      await tester.pumpAndSettle();
+      expect(capturedTags, equals(['location']));
+      expect(fakeApiService.lastTags, equals(['location']));
+
+      await tester.tap(find.text('Too Senior / YoE'));
+      await tester.pumpAndSettle();
+      expect(capturedTags, equals(['location', 'yoe']));
+      expect(fakeApiService.lastTags, equals(['location', 'yoe']));
+
+      await tester.tap(find.text('Good Match'));
+      await tester.pumpAndSettle();
+      expect(capturedFeedback, equals('good'));
+      expect(capturedTags, isEmpty);
+      expect(fakeApiService.lastFeedback, equals('good'));
+      expect(fakeApiService.lastTags, isEmpty);
+      expect(find.text('Location / Visa'), findsNothing);
     });
   });
 }

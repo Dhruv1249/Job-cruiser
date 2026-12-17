@@ -479,6 +479,7 @@ var schemaQueries = []string{
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS notification_criteria_met BOOLEAN DEFAULT true;`,
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS user_feedback VARCHAR(20) DEFAULT '';`,
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS feedback_reason TEXT DEFAULT '';`,
+	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS feedback_tags JSONB DEFAULT '[]'::jsonb;`,
 	`ALTER TABLE user_job_matches ADD COLUMN IF NOT EXISTS feedback_at TIMESTAMP;`,
 	`CREATE TABLE IF NOT EXISTS currency_exchange_rates (
 		currency_code VARCHAR(10) PRIMARY KEY,

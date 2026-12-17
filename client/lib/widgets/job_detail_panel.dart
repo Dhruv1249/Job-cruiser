@@ -18,29 +18,33 @@ class JobDetailPanel extends StatefulWidget {
     this.onStatusChanged,
     this.onJobDismissed,
     this.onFeedbackChanged,
+    this.onFeedbackUpdated,
     this.showBackButton = false,
     this.onBackPressed,
     this.isAdmin,
     this.fxRates = const {},
     this.initialDisplayCurrency = 'ORIGINAL',
+    this.apiService,
   });
 
   final MatchedJob job;
   final Function(String status)? onStatusChanged;
   final Function(MatchedJob job)? onJobDismissed;
   final Function(String feedback)? onFeedbackChanged;
+  final Function(String feedback, List<String> tags)? onFeedbackUpdated;
   final bool showBackButton;
   final VoidCallback? onBackPressed;
   final bool? isAdmin;
   final Map<String, double> fxRates;
   final String initialDisplayCurrency;
+  final ApiService? apiService;
 
   @override
   State<JobDetailPanel> createState() => _JobDetailPanelState();
 }
 
 class _JobDetailPanelState extends State<JobDetailPanel> {
-  final ApiService _apiService = ApiService();
+  late final ApiService _apiService = widget.apiService ?? ApiService();
   bool _isSaving = false;
   bool _isTailoring = false;
   bool _isSubmittingFeedback = false;
@@ -48,8 +52,18 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   late bool _hasTailoredDocs;
   late bool _isAdmin;
   late String _userFeedback;
+  late Set<String> _feedbackTags;
   late Map<String, double> _fxRates;
   late String _displayCurrency;
+
+  static const Map<String, String> _badMatchReasonLabels = {
+    'location': 'Location / Visa',
+    'yoe': 'Too Senior / YoE',
+    'salary': 'Low Pay',
+    'employment_type': 'Intern / Freelance / Type',
+    'role_domain': 'Wrong Role / Domain',
+    'stack': 'Stack Mismatch',
+  };
 
   @override
   void initState() {
@@ -57,6 +71,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     _currentStatus = widget.job.applicationStatus;
     _hasTailoredDocs = widget.job.hasTailoredDocs;
     _userFeedback = widget.job.userFeedback;
+    _feedbackTags = widget.job.feedbackTags.toSet();
     _isAdmin = widget.isAdmin ?? ApiService.isMasterAdmin;
     _fxRates = widget.fxRates.isNotEmpty
         ? Map<String, double>.from(widget.fxRates)
@@ -89,6 +104,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       _currentStatus = widget.job.applicationStatus;
       _hasTailoredDocs = widget.job.hasTailoredDocs;
       _userFeedback = widget.job.userFeedback;
+      _feedbackTags = widget.job.feedbackTags.toSet();
       _displayCurrency = widget.initialDisplayCurrency;
       if (widget.job.jobId.isNotEmpty) {
         _apiService.markJobAsViewed(widget.job.jobId);
@@ -99,15 +115,21 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   Future<void> _handleMatchFeedback(String clickedFeedback) async {
     final nextFeedback = _userFeedback == clickedFeedback ? '' : clickedFeedback;
     final previousFeedback = _userFeedback;
+    final previousTags = Set<String>.from(_feedbackTags);
+    final nextTags = nextFeedback == 'bad' ? Set<String>.from(_feedbackTags) : <String>{};
+    final orderedTags = _badMatchReasonLabels.keys.where(nextTags.contains).toList();
     setState(() {
       _userFeedback = nextFeedback;
+      _feedbackTags = nextTags;
       _isSubmittingFeedback = true;
     });
     widget.onFeedbackChanged?.call(nextFeedback);
+    widget.onFeedbackUpdated?.call(nextFeedback, orderedTags);
 
     final ok = await _apiService.submitMatchFeedback(
       widget.job.jobId,
       nextFeedback.isEmpty ? 'clear' : nextFeedback,
+      tags: orderedTags,
     );
     if (!mounted) return;
 
@@ -115,10 +137,13 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       _isSubmittingFeedback = false;
       if (!ok) {
         _userFeedback = previousFeedback;
+        _feedbackTags = previousTags;
       }
     });
     if (!ok) {
+      final restoredTags = _badMatchReasonLabels.keys.where(previousTags.contains).toList();
       widget.onFeedbackChanged?.call(previousFeedback);
+      widget.onFeedbackUpdated?.call(previousFeedback, restoredTags);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Failed to save AI calibration feedback'),
@@ -129,13 +154,52 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       final msg = nextFeedback == 'good'
           ? 'Saved as Good Match — future AI batches will prioritize similar roles.'
           : nextFeedback == 'bad'
-              ? 'Saved as Bad Match — future AI batches will down-rank similar roles.'
+              ? 'Saved as Bad Match — optionally tag why so good stacks stay protected.'
               : 'Match calibration feedback cleared.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(msg),
           duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _toggleFeedbackTag(String tagKey) async {
+    if (_userFeedback != 'bad' || _isSubmittingFeedback) return;
+    final previousTags = Set<String>.from(_feedbackTags);
+    final nextTags = Set<String>.from(_feedbackTags);
+    if (!nextTags.add(tagKey)) {
+      nextTags.remove(tagKey);
+    }
+    final orderedTags = _badMatchReasonLabels.keys.where(nextTags.contains).toList();
+    setState(() {
+      _feedbackTags = nextTags;
+      _isSubmittingFeedback = true;
+    });
+    widget.onFeedbackUpdated?.call('bad', orderedTags);
+
+    final ok = await _apiService.submitMatchFeedback(
+      widget.job.jobId,
+      'bad',
+      tags: orderedTags,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isSubmittingFeedback = false;
+      if (!ok) {
+        _feedbackTags = previousTags;
+      }
+    });
+    if (!ok) {
+      final restoredTags = _badMatchReasonLabels.keys.where(previousTags.contains).toList();
+      widget.onFeedbackUpdated?.call('bad', restoredTags);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to save bad-match reason tag'),
+          duration: Duration(seconds: 2),
         ),
       );
     }
@@ -1089,9 +1153,72 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
                   ),
                 ],
               ),
+              if (_userFeedback == 'bad') ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Why was this a bad match? (Optional — protects matching tech stacks from location/YoE/pay penalties)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: _badMatchReasonLabels.entries
+                      .map((entry) => _buildReasonTagPill(entry.key, entry.value))
+                      .toList(),
+                ),
+              ],
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildReasonTagPill(String tagKey, String label) {
+    final isSelected = _feedbackTags.contains(tagKey);
+    return InkWell(
+      onTap: _isSubmittingFeedback ? null : () => _toggleFeedbackTag(tagKey),
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        height: 26,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isSelected
+              ? AppColors.error.withValues(alpha: 0.12)
+              : AppColors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelected ? AppColors.error : AppColors.outlineVariant,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            if (isSelected) ...[
+              const Icon(
+                Icons.check,
+                size: 12,
+                color: AppColors.error,
+              ),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.15,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? AppColors.error : AppColors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

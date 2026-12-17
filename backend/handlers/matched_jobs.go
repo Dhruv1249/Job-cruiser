@@ -69,6 +69,7 @@ type MatchedJobResponse struct {
 	IsEasyApply             bool     `json:"is_easy_apply"`
 	UserFeedback            string   `json:"user_feedback"`
 	FeedbackReason          string   `json:"feedback_reason"`
+	FeedbackTags            []string `json:"feedback_tags"`
 }
 
 /*
@@ -430,7 +431,8 @@ func BuildMatchedJobsSQL(opts MatchedJobsQueryOptions) (string, []interface{}) {
 			COALESCE(ujm.notification_criteria_met, true) AS notification_criteria_met,
 			COALESCE(j.is_easy_apply, false) AS is_easy_apply,
 			COALESCE(ujm.user_feedback, '') AS user_feedback,
-			COALESCE(ujm.feedback_reason, '') AS feedback_reason
+			COALESCE(ujm.feedback_reason, '') AS feedback_reason,
+			COALESCE(ujm.feedback_tags::text, '[]') AS feedback_tags
 		FROM paged_jobs pj
 		JOIN jobs j ON j.id = pj.job_id
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
@@ -578,6 +580,7 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 	for rows.Next() {
 		var job MatchedJobResponse
 		var techStackRaw string
+		var feedbackTagsRaw string
 		if err := rows.Scan(
 			&job.JobID,
 			&job.Title,
@@ -615,6 +618,7 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 			&job.IsEasyApply,
 			&job.UserFeedback,
 			&job.FeedbackReason,
+			&feedbackTagsRaw,
 		); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to scan matched job row: " + err.Error()})
 			return
@@ -622,6 +626,9 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 
 		if err := UnmarshalStringJSON(techStackRaw, &job.TechStack); err != nil {
 			job.TechStack = []string{}
+		}
+		if err := UnmarshalStringJSON(feedbackTagsRaw, &job.FeedbackTags); err != nil {
+			job.FeedbackTags = []string{}
 		}
 
 		if job.SalaryMin == nil && job.SalaryMax == nil {
@@ -1119,7 +1126,8 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 			COALESCE(ujm.notification_criteria_met, true) AS notification_criteria_met,
 			COALESCE(j.is_easy_apply, false) AS is_easy_apply,
 			COALESCE(ujm.user_feedback, '') AS user_feedback,
-			COALESCE(ujm.feedback_reason, '') AS feedback_reason
+			COALESCE(ujm.feedback_reason, '') AS feedback_reason,
+			COALESCE(ujm.feedback_tags::text, '[]') AS feedback_tags
 		FROM jobs j
 		LEFT JOIN user_job_matches ujm ON ujm.job_id = j.id AND ujm.user_id = $1
 		LEFT JOIN companies comp ON j.company_id = comp.id
@@ -1131,6 +1139,7 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 
 	var job MatchedJobResponse
 	var techStackRaw string
+	var feedbackTagsRaw string
 	err := h.DB.QueryRow(c.Request.Context(), query, userID, jobID).Scan(
 		&job.JobID,
 		&job.Title,
@@ -1168,6 +1177,7 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 		&job.IsEasyApply,
 		&job.UserFeedback,
 		&job.FeedbackReason,
+		&feedbackTagsRaw,
 	)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
@@ -1179,6 +1189,12 @@ func (h *MatchedJobsHandler) GetMatchedJobByID(c *gin.Context) {
 	}
 	if job.TechStack == nil {
 		job.TechStack = []string{}
+	}
+	if feedbackTagsRaw != "" {
+		_ = UnmarshalStringJSON(feedbackTagsRaw, &job.FeedbackTags)
+	}
+	if job.FeedbackTags == nil {
+		job.FeedbackTags = []string{}
 	}
 	if h.DB != nil {
 		fxRates := services.NewCurrencyService(h.DB, "").GetRates(c.Request.Context())

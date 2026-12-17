@@ -38,6 +38,7 @@ class MatchedJob {
     this.isEasyApply = false,
     this.userFeedback = '',
     this.feedbackReason = '',
+    this.feedbackTags = const [],
   });
 
   final String jobId;
@@ -74,6 +75,7 @@ class MatchedJob {
   final bool isEasyApply;
   final String userFeedback;
   final String feedbackReason;
+  final List<String> feedbackTags;
 
   /// Formats the company name and job description for copying to the clipboard.
   String get copyableText {
@@ -105,6 +107,7 @@ class MatchedJob {
     bool? isEasyApply,
     String? userFeedback,
     String? feedbackReason,
+    List<String>? feedbackTags,
   }) {
     return MatchedJob(
       jobId: jobId,
@@ -141,6 +144,7 @@ class MatchedJob {
       isEasyApply: isEasyApply ?? this.isEasyApply,
       userFeedback: userFeedback ?? this.userFeedback,
       feedbackReason: feedbackReason ?? this.feedbackReason,
+      feedbackTags: feedbackTags ?? this.feedbackTags,
     );
   }
 
@@ -201,6 +205,11 @@ class MatchedJob {
       isEasyApply: json['is_easy_apply'] as bool? ?? false,
       userFeedback: (json['user_feedback'] as String? ?? '').toLowerCase(),
       feedbackReason: json['feedback_reason'] as String? ?? '',
+      feedbackTags: (json['feedback_tags'] as List<dynamic>?)
+              ?.map((item) => item.toString().trim().toLowerCase())
+              .where((item) => item.isNotEmpty)
+              .toList() ??
+          const [],
     );
   }
 

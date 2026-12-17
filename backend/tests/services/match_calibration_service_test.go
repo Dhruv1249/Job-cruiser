@@ -45,3 +45,113 @@ func TestFormatCalibrationForPrompt(t *testing.T) {
 		t.Fatalf("expected empty prompt when user has zero actions, got %q", emptyRendered)
 	}
 }
+
+/*
+TestClassifyNegativeJobFeedbackAndPromptSplit ensures constraint rejections never poison role titles or tech stack preferences.
+*/
+func TestClassifyNegativeJobFeedbackAndPromptSplit(t *testing.T) {
+	reqYoE8 := 8
+	lowSal := 18000
+	goodSal := 90000
+
+	texasGoJob := services.NegativeFeedbackCandidate{
+		Title:              "Senior Go Backend Engineer",
+		Location:           "Austin, TX, USA",
+		IsRemote:           false,
+		EmploymentType:     "full_time",
+		RequiredYoE:        nil,
+		SalaryMaxUSD:       &goodSal,
+		CandidateCountry:   "India",
+		PreferredLocations: []string{"Bengaluru, India", "Remote"},
+		CandidateYoE:       2,
+		MinSalaryUSD:       40000,
+		TargetEmpTypes:     []string{"full_time"},
+	}
+	buckets := services.ClassifyNegativeJobFeedback(texasGoJob)
+	if len(buckets.Location) != 1 || len(buckets.RoleDomain) != 0 {
+		t.Fatalf("expected Texas Go role to classify strictly as location rejection, got: %+v", buckets)
+	}
+
+	highYoEJob := services.NegativeFeedbackCandidate{
+		Title:            "Distributed Systems Engineer",
+		Location:         "Bengaluru, India",
+		EmploymentType:   "full_time",
+		RequiredYoE:      &reqYoE8,
+		CandidateCountry: "India",
+		CandidateYoE:     2,
+		TargetEmpTypes:   []string{"full_time"},
+	}
+	yoeBuckets := services.ClassifyNegativeJobFeedback(highYoEJob)
+	if len(yoeBuckets.YoE) != 1 || len(yoeBuckets.RoleDomain) != 0 {
+		t.Fatalf("expected 8 YoE role for 2 YoE candidate to classify strictly as YoE rejection, got: %+v", yoeBuckets)
+	}
+
+	lowPayJob := services.NegativeFeedbackCandidate{
+		Title:            "Backend Go Engineer",
+		Location:         "Bengaluru, India",
+		EmploymentType:   "full_time",
+		SalaryMaxUSD:     &lowSal,
+		CandidateCountry: "India",
+		CandidateYoE:     2,
+		MinSalaryUSD:     50000,
+		TargetEmpTypes:   []string{"full_time"},
+	}
+	salBuckets := services.ClassifyNegativeJobFeedback(lowPayJob)
+	if len(salBuckets.Salary) != 1 || len(salBuckets.RoleDomain) != 0 {
+		t.Fatalf("expected low pay role to classify strictly as salary rejection, got: %+v", salBuckets)
+	}
+
+	freelanceJob := services.NegativeFeedbackCandidate{
+		Title:            "Go Backend Developer",
+		Location:         "Remote",
+		IsRemote:         true,
+		EmploymentType:   "freelance",
+		CandidateCountry: "India",
+		CandidateYoE:     2,
+		TargetEmpTypes:   []string{"full_time"},
+	}
+	empBuckets := services.ClassifyNegativeJobFeedback(freelanceJob)
+	if len(empBuckets.EmploymentType) != 1 || len(empBuckets.RoleDomain) != 0 {
+		t.Fatalf("expected freelance role when targeting full_time to classify strictly as employment_type rejection, got: %+v", empBuckets)
+	}
+
+	adsJob := services.NegativeFeedbackCandidate{
+		Title:            "Junior Meta Ads Specialist",
+		Location:         "Remote (India)",
+		IsRemote:         true,
+		EmploymentType:   "full_time",
+		CandidateCountry: "India",
+		CandidateYoE:     1,
+		TargetEmpTypes:   []string{"full_time"},
+	}
+	adsBuckets := services.ClassifyNegativeJobFeedback(adsJob)
+	if len(adsBuckets.RoleDomain) != 1 {
+		t.Fatalf("expected Meta Ads role to classify as role_domain rejection, got: %+v", adsBuckets)
+	}
+
+	multiExplicit := services.ClassifyNegativeJobFeedback(services.NegativeFeedbackCandidate{
+		Title:        "Staff Rust Engineer",
+		Location:     "San Francisco, CA",
+		ExplicitTags: []string{"location", "yoe"},
+	})
+	if len(multiExplicit.Location) != 1 || len(multiExplicit.YoE) != 1 || len(multiExplicit.RoleDomain) != 0 {
+		t.Fatalf("expected explicit location+yoe tags to populate both constraint buckets only, got: %+v", multiExplicit)
+	}
+
+	splitSummary := services.UserMatchCalibrationSummary{
+		DismissedCount:           4,
+		BadFeedbackCount:         2,
+		LocationRejections:       []string{"Senior Go Backend Engineer [Austin, TX, USA]"},
+		YoERejections:            []string{"Distributed Systems Engineer [Requires 8 YoE]"},
+		SalaryRejections:         []string{"Backend Go Engineer [$18k USD/yr]"},
+		EmploymentTypeRejections: []string{"Go Backend Developer [freelance]"},
+		RoleDomainRejections:     []string{"Junior Meta Ads Specialist"},
+	}
+	rendered := services.FormatCalibrationForPrompt(splitSummary)
+	if !strings.Contains(rendered, "DO NOT penalize the role title or tech stack") {
+		t.Fatalf("expected explicit non-stack-penalization guardrail in calibration prompt, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Junior Meta Ads Specialist") || !strings.Contains(rendered, "Austin, TX, USA") {
+		t.Fatalf("expected split constraint and role rejection details in calibration prompt, got:\n%s", rendered)
+	}
+}

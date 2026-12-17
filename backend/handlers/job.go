@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -263,12 +264,13 @@ func (h *JobHandler) UndismissJob(c *gin.Context) {
 }
 
 type matchFeedbackRequest struct {
-	Feedback string `json:"feedback"`
-	Reason   string `json:"reason"`
+	Feedback string   `json:"feedback"`
+	Reason   string   `json:"reason"`
+	Tags     []string `json:"tags"`
 }
 
 /*
-SubmitMatchFeedback records explicit positive ('good') or negative ('bad') AI match quality feedback for calibration.
+SubmitMatchFeedback records explicit positive ('good') or negative ('bad') AI match quality feedback and dimension tags for calibration.
 */
 func (h *JobHandler) SubmitMatchFeedback(c *gin.Context) {
 	userID, exists := c.Get("user_id")
@@ -303,16 +305,38 @@ func (h *JobHandler) SubmitMatchFeedback(c *gin.Context) {
 		reason = reason[:300]
 	}
 
+	allowedTags := map[string]bool{
+		"location":        true,
+		"yoe":             true,
+		"salary":          true,
+		"employment_type": true,
+		"role_domain":     true,
+		"stack":           true,
+	}
+	cleanTags := make([]string, 0, len(req.Tags))
+	seenTags := make(map[string]bool, len(req.Tags))
+	if normalized == "bad" {
+		for _, rawTag := range req.Tags {
+			t := strings.ToLower(strings.TrimSpace(rawTag))
+			if allowedTags[t] && !seenTags[t] {
+				seenTags[t] = true
+				cleanTags = append(cleanTags, t)
+			}
+		}
+	}
+	tagsJSONBytes, _ := json.Marshal(cleanTags)
+
 	query := `
-		INSERT INTO user_job_matches (user_id, job_id, user_feedback, feedback_reason, feedback_at)
-		VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+		INSERT INTO user_job_matches (user_id, job_id, user_feedback, feedback_reason, feedback_tags, feedback_at)
+		VALUES ($1, $2, $3, $4, $5::jsonb, CURRENT_TIMESTAMP)
 		ON CONFLICT (user_id, job_id)
 		DO UPDATE SET
 			user_feedback = EXCLUDED.user_feedback,
 			feedback_reason = EXCLUDED.feedback_reason,
+			feedback_tags = EXCLUDED.feedback_tags,
 			feedback_at = CURRENT_TIMESTAMP;
 	`
-	if _, err := h.DB.Exec(c.Request.Context(), query, userID, jobID, normalized, reason); err != nil {
+	if _, err := h.DB.Exec(c.Request.Context(), query, userID, jobID, normalized, reason, string(tagsJSONBytes)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save match feedback"})
 		return
 	}
@@ -322,5 +346,6 @@ func (h *JobHandler) SubmitMatchFeedback(c *gin.Context) {
 		"job_id":          jobID,
 		"user_feedback":   normalized,
 		"feedback_reason": reason,
+		"feedback_tags":   cleanTags,
 	})
 }

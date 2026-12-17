@@ -642,14 +642,20 @@ class ApiService {
     }
   }
 
-  /// Records explicit positive ('good'), negative ('bad'), or cleared ('clear') match feedback for AI calibration.
-  Future<bool> submitMatchFeedback(String jobId, String feedback, {String reason = ''}) async {
+  /// Records explicit positive ('good'), negative ('bad'), or cleared ('clear') match feedback with optional constraint tags for AI calibration.
+  Future<bool> submitMatchFeedback(
+    String jobId,
+    String feedback, {
+    String reason = '',
+    List<String> tags = const [],
+  }) async {
     try {
       final response = await _dio.post(
         '/jobs/$jobId/feedback',
         data: {
           'feedback': feedback,
           'reason': reason,
+          'tags': tags,
         },
       );
       return response.statusCode == 200;

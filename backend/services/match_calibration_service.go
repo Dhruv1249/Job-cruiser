@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -9,24 +10,157 @@ import (
 )
 
 /*
+NegativeFeedbackCandidate describes a dismissed or downvoted job alongside candidate constraints for dimension attribution.
+*/
+type NegativeFeedbackCandidate struct {
+	Title              string
+	Location           string
+	IsRemote           bool
+	EmploymentType     string
+	RequiredYoE        *int
+	SalaryMaxUSD       *int
+	CandidateCountry   string
+	PreferredLocations []string
+	CandidateYoE       int
+	MinSalaryUSD       int
+	TargetEmpTypes     []string
+	ExplicitTags       []string
+	ExplicitReason     string
+}
+
+/*
+NegativeFeedbackBuckets separates rejected listings into constraint-only rejections vs role/domain mismatches.
+*/
+type NegativeFeedbackBuckets struct {
+	Location       []string
+	YoE            []string
+	Salary         []string
+	EmploymentType []string
+	RoleDomain     []string
+}
+
+/*
 UserMatchCalibrationSummary captures behavioral matching feedback statistics derived from a user's job actions.
 */
 type UserMatchCalibrationSummary struct {
-	EvaluatedCount    int      `json:"evaluated_count"`
-	AppliedCount      int      `json:"applied_count"`
-	TailoredCount     int      `json:"tailored_count"`
-	DismissedCount    int      `json:"dismissed_count"`
-	AvgAppliedScore   float64  `json:"avg_applied_score"`
-	AvgDismissedScore float64  `json:"avg_dismissed_score"`
-	PositiveRoles     []string `json:"positive_roles"`
-	PositiveSkills    []string `json:"positive_skills"`
-	PreferredModels   []string `json:"preferred_models"`
-	DismissedPatterns   []string `json:"dismissed_patterns"`
-	DismissedSources    []string `json:"dismissed_sources"`
-	GoodFeedbackCount   int      `json:"good_feedback_count"`
-	BadFeedbackCount    int      `json:"bad_feedback_count"`
-	GoodFeedbackRoles   []string `json:"good_feedback_roles"`
-	BadFeedbackPatterns []string `json:"bad_feedback_patterns"`
+	EvaluatedCount           int      `json:"evaluated_count"`
+	AppliedCount             int      `json:"applied_count"`
+	TailoredCount            int      `json:"tailored_count"`
+	DismissedCount           int      `json:"dismissed_count"`
+	AvgAppliedScore          float64  `json:"avg_applied_score"`
+	AvgDismissedScore        float64  `json:"avg_dismissed_score"`
+	PositiveRoles            []string `json:"positive_roles"`
+	PositiveSkills           []string `json:"positive_skills"`
+	PreferredModels          []string `json:"preferred_models"`
+	DismissedPatterns        []string `json:"dismissed_patterns"`
+	DismissedSources         []string `json:"dismissed_sources"`
+	GoodFeedbackCount        int      `json:"good_feedback_count"`
+	BadFeedbackCount         int      `json:"bad_feedback_count"`
+	GoodFeedbackRoles        []string `json:"good_feedback_roles"`
+	BadFeedbackPatterns      []string `json:"bad_feedback_patterns"`
+	LocationRejections       []string `json:"location_rejections"`
+	YoERejections            []string `json:"yoe_rejections"`
+	SalaryRejections         []string `json:"salary_rejections"`
+	EmploymentTypeRejections []string `json:"employment_type_rejections"`
+	RoleDomainRejections     []string `json:"role_domain_rejections"`
+}
+
+/*
+ClassifyNegativeJobFeedback attributes a dismissed or downvoted listing to specific constraint dimensions or role/domain mismatch.
+*/
+func ClassifyNegativeJobFeedback(item NegativeFeedbackCandidate) NegativeFeedbackBuckets {
+	buckets := NegativeFeedbackBuckets{}
+	cleanTitle := strings.TrimSpace(item.Title)
+	if cleanTitle == "" {
+		return buckets
+	}
+
+	reasonSuffix := ""
+	if strings.TrimSpace(item.ExplicitReason) != "" {
+		reasonSuffix = " — " + strings.TrimSpace(item.ExplicitReason)
+	}
+
+	if len(item.ExplicitTags) > 0 {
+		for _, rawTag := range item.ExplicitTags {
+			switch strings.ToLower(strings.TrimSpace(rawTag)) {
+			case "location":
+				loc := strings.TrimSpace(item.Location)
+				if loc == "" {
+					loc = "Location mismatch"
+				}
+				buckets.Location = append(buckets.Location, fmt.Sprintf("%s [%s%s]", cleanTitle, loc, reasonSuffix))
+			case "yoe":
+				if item.RequiredYoE != nil && *item.RequiredYoE > 0 {
+					buckets.YoE = append(buckets.YoE, fmt.Sprintf("%s [Requires %d YoE%s]", cleanTitle, *item.RequiredYoE, reasonSuffix))
+				} else {
+					buckets.YoE = append(buckets.YoE, fmt.Sprintf("%s [Experience requirement%s]", cleanTitle, reasonSuffix))
+				}
+			case "salary":
+				if item.SalaryMaxUSD != nil && *item.SalaryMaxUSD > 0 {
+					buckets.Salary = append(buckets.Salary, fmt.Sprintf("%s [$%dk USD/yr%s]", cleanTitle, *item.SalaryMaxUSD/1000, reasonSuffix))
+				} else {
+					buckets.Salary = append(buckets.Salary, fmt.Sprintf("%s [Compensation below target%s]", cleanTitle, reasonSuffix))
+				}
+			case "employment_type":
+				emp := strings.TrimSpace(item.EmploymentType)
+				if emp == "" {
+					emp = "employment type mismatch"
+				}
+				buckets.EmploymentType = append(buckets.EmploymentType, fmt.Sprintf("%s [%s%s]", cleanTitle, emp, reasonSuffix))
+			case "role_domain", "stack":
+				buckets.RoleDomain = append(buckets.RoleDomain, cleanTitle+reasonSuffix)
+			}
+		}
+		return buckets
+	}
+
+	cleanEmp := strings.ToLower(strings.TrimSpace(item.EmploymentType))
+	if cleanEmp != "" && len(item.TargetEmpTypes) > 0 {
+		matchedEmp := false
+		for _, target := range item.TargetEmpTypes {
+			t := strings.ToLower(strings.TrimSpace(target))
+			if t == cleanEmp || t == "all" || t == "any" {
+				matchedEmp = true
+				break
+			}
+		}
+		if !matchedEmp {
+			buckets.EmploymentType = append(buckets.EmploymentType, fmt.Sprintf("%s [%s%s]", cleanTitle, cleanEmp, reasonSuffix))
+			return buckets
+		}
+	}
+
+	if item.RequiredYoE != nil && *item.RequiredYoE > item.CandidateYoE+2 {
+		buckets.YoE = append(buckets.YoE, fmt.Sprintf("%s [Requires %d YoE%s]", cleanTitle, *item.RequiredYoE, reasonSuffix))
+		return buckets
+	}
+
+	if item.MinSalaryUSD > 0 && item.SalaryMaxUSD != nil && *item.SalaryMaxUSD > 0 && *item.SalaryMaxUSD < item.MinSalaryUSD {
+		buckets.Salary = append(buckets.Salary, fmt.Sprintf("%s [$%dk USD/yr%s]", cleanTitle, *item.SalaryMaxUSD/1000, reasonSuffix))
+		return buckets
+	}
+
+	if !item.IsRemote && strings.TrimSpace(item.CandidateCountry) != "" && strings.TrimSpace(item.Location) != "" {
+		lowerLoc := strings.ToLower(item.Location)
+		lowerCountry := strings.ToLower(strings.TrimSpace(item.CandidateCountry))
+		locationAllowed := strings.Contains(lowerLoc, lowerCountry) || strings.Contains(lowerLoc, "remote")
+		if !locationAllowed {
+			for _, prefLoc := range item.PreferredLocations {
+				cleanPref := strings.ToLower(strings.TrimSpace(prefLoc))
+				if cleanPref != "" && cleanPref != "any location" && cleanPref != "global remote" && strings.Contains(lowerLoc, cleanPref) {
+					locationAllowed = true
+					break
+				}
+			}
+		}
+		if !locationAllowed {
+			buckets.Location = append(buckets.Location, fmt.Sprintf("%s [%s%s]", cleanTitle, strings.TrimSpace(item.Location), reasonSuffix))
+			return buckets
+		}
+	}
+
+	buckets.RoleDomain = append(buckets.RoleDomain, cleanTitle+reasonSuffix)
+	return buckets
 }
 
 /*
@@ -48,13 +182,18 @@ ComputeUserCalibrationSummary builds positive affinity and negative dismissal st
 */
 func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx context.Context, userID string) UserMatchCalibrationSummary {
 	summary := UserMatchCalibrationSummary{
-		PositiveRoles:     []string{},
-		PositiveSkills:    []string{},
-		PreferredModels:   []string{},
-		DismissedPatterns:   []string{},
-		DismissedSources:    []string{},
-		GoodFeedbackRoles:   []string{},
-		BadFeedbackPatterns: []string{},
+		PositiveRoles:            []string{},
+		PositiveSkills:           []string{},
+		PreferredModels:          []string{},
+		DismissedPatterns:        []string{},
+		DismissedSources:         []string{},
+		GoodFeedbackRoles:        []string{},
+		BadFeedbackPatterns:      []string{},
+		LocationRejections:       []string{},
+		YoERejections:            []string{},
+		SalaryRejections:         []string{},
+		EmploymentTypeRejections: []string{},
+		RoleDomainRejections:     []string{},
 	}
 	if service.DB == nil || strings.TrimSpace(userID) == "" {
 		return summary
@@ -229,6 +368,98 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 		}
 	}
 
+	var candCountry, candCur, candPeriod string
+	var candYoE, candMinSalary int
+	var prefLocsJSON, targetEmpJSON []byte
+	_ = service.DB.QueryRow(ctx, `
+		SELECT COALESCE(up.country, ''),
+		       COALESCE(up.target_locations, '[]'::jsonb),
+		       COALESCE(up.years_of_experience, 0),
+		       COALESCE(up.min_salary, 0),
+		       COALESCE(NULLIF(up.currency, ''), 'USD'),
+		       COALESCE(NULLIF(up.preferred_salary_period, ''), 'yearly'),
+		       COALESCE(up.target_employment_types, '[]'::jsonb)
+		FROM user_preferences up
+		WHERE up.user_id = $1
+	`, userID).Scan(&candCountry, &prefLocsJSON, &candYoE, &candMinSalary, &candCur, &candPeriod, &targetEmpJSON)
+
+	var prefLocs, targetEmpTypes []string
+	_ = json.Unmarshal(prefLocsJSON, &prefLocs)
+	_ = json.Unmarshal(targetEmpJSON, &targetEmpTypes)
+
+	candMinSalaryUSD := 0
+	if candMinSalary > 0 {
+		fxRates := NewCurrencyService(service.DB, "").GetRates(ctx)
+		candMinSalaryUSD = NormalizeAnnualSalaryToUSD(candMinSalary, candCur, candPeriod, fxRates)
+	}
+
+	rejectedRows, rejectedErr := service.DB.Query(ctx, `
+		SELECT j.title,
+		       COALESCE(j.location, ''),
+		       COALESCE(j.is_remote, false),
+		       COALESCE(j.employment_type, j.job_type, ''),
+		       j.inferred_required_yoe,
+		       COALESCE(NULLIF(j.salary_max_usd, 0), j.salary_min_usd),
+		       COALESCE(ujm.feedback_tags, '[]'::jsonb),
+		       COALESCE(ujm.feedback_reason, '')
+		FROM user_job_matches ujm
+		JOIN jobs j ON j.id = ujm.job_id
+		WHERE ujm.user_id = $1
+		  AND (LOWER(COALESCE(ujm.user_feedback, '')) = 'bad' OR (COALESCE(ujm.is_dismissed, false) = true AND ujm.match_score >= 50))
+		ORDER BY COALESCE(ujm.feedback_at, ujm.evaluated_at) DESC
+		LIMIT 20
+	`, userID)
+	if rejectedErr == nil {
+		defer rejectedRows.Close()
+		appendUniqueCap := func(dst []string, items []string) []string {
+			seen := make(map[string]struct{}, len(dst))
+			for _, v := range dst {
+				seen[v] = struct{}{}
+			}
+			for _, item := range items {
+				if len(dst) >= 5 {
+					break
+				}
+				if _, exists := seen[item]; !exists {
+					seen[item] = struct{}{}
+					dst = append(dst, item)
+				}
+			}
+			return dst
+		}
+		for rejectedRows.Next() {
+			var title, loc, empType, reason string
+			var isRem bool
+			var reqYoE, salMaxUSD *int
+			var tagsJSON []byte
+			if scanErr := rejectedRows.Scan(&title, &loc, &isRem, &empType, &reqYoE, &salMaxUSD, &tagsJSON, &reason); scanErr != nil {
+				continue
+			}
+			var tags []string
+			_ = json.Unmarshal(tagsJSON, &tags)
+			buckets := ClassifyNegativeJobFeedback(NegativeFeedbackCandidate{
+				Title:              title,
+				Location:           loc,
+				IsRemote:           isRem,
+				EmploymentType:     empType,
+				RequiredYoE:        reqYoE,
+				SalaryMaxUSD:       salMaxUSD,
+				CandidateCountry:   candCountry,
+				PreferredLocations: prefLocs,
+				CandidateYoE:       candYoE,
+				MinSalaryUSD:       candMinSalaryUSD,
+				TargetEmpTypes:     targetEmpTypes,
+				ExplicitTags:       tags,
+				ExplicitReason:     reason,
+			})
+			summary.LocationRejections = appendUniqueCap(summary.LocationRejections, buckets.Location)
+			summary.YoERejections = appendUniqueCap(summary.YoERejections, buckets.YoE)
+			summary.SalaryRejections = appendUniqueCap(summary.SalaryRejections, buckets.Salary)
+			summary.EmploymentTypeRejections = appendUniqueCap(summary.EmploymentTypeRejections, buckets.EmploymentType)
+			summary.RoleDomainRejections = appendUniqueCap(summary.RoleDomainRejections, buckets.RoleDomain)
+		}
+	}
+
 	return summary
 }
 
@@ -236,7 +467,18 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 FormatCalibrationForPrompt converts behavioral match calibration statistics into a compact prompt section for AI scoring.
 */
 func FormatCalibrationForPrompt(summary UserMatchCalibrationSummary) string {
-	if summary.AppliedCount == 0 && summary.TailoredCount == 0 && summary.DismissedCount == 0 && summary.GoodFeedbackCount == 0 && summary.BadFeedbackCount == 0 {
+	hasConstraints := len(summary.LocationRejections) > 0 ||
+		len(summary.YoERejections) > 0 ||
+		len(summary.SalaryRejections) > 0 ||
+		len(summary.EmploymentTypeRejections) > 0
+
+	if summary.AppliedCount == 0 &&
+		summary.TailoredCount == 0 &&
+		summary.DismissedCount == 0 &&
+		summary.GoodFeedbackCount == 0 &&
+		summary.BadFeedbackCount == 0 &&
+		!hasConstraints &&
+		len(summary.RoleDomainRejections) == 0 {
 		return ""
 	}
 
@@ -256,11 +498,30 @@ func FormatCalibrationForPrompt(summary UserMatchCalibrationSummary) string {
 	if len(summary.PreferredModels) > 0 {
 		parts = append(parts, "Work arrangements preferred in applications: "+strings.Join(summary.PreferredModels, ", ")+".")
 	}
-	if len(summary.BadFeedbackPatterns) > 0 {
-		parts = append(parts, "Explicitly rated BAD / NOT A FIT by user (strongly down-rank similar roles): "+strings.Join(summary.BadFeedbackPatterns, ", ")+".")
+	if hasConstraints {
+		parts = append(parts, "Constraint-Only Rejections (DO NOT penalize the role title or tech stack of these jobs — ONLY enforce the rejected constraint when evaluating future jobs):")
+		if len(summary.LocationRejections) > 0 {
+			parts = append(parts, "  - Location/Visa mismatches rejected: "+strings.Join(summary.LocationRejections, "; ")+".")
+		}
+		if len(summary.YoERejections) > 0 {
+			parts = append(parts, "  - YoE too high rejected: "+strings.Join(summary.YoERejections, "; ")+".")
+		}
+		if len(summary.SalaryRejections) > 0 {
+			parts = append(parts, "  - Low compensation rejected: "+strings.Join(summary.SalaryRejections, "; ")+".")
+		}
+		if len(summary.EmploymentTypeRejections) > 0 {
+			parts = append(parts, "  - Unwanted employment type rejected: "+strings.Join(summary.EmploymentTypeRejections, "; ")+".")
+		}
 	}
-	if len(summary.DismissedPatterns) > 0 {
-		parts = append(parts, "Previously dismissed despite high score (score conservatively unless unusually strong fit): "+strings.Join(summary.DismissedPatterns, ", ")+".")
+	if len(summary.RoleDomainRejections) > 0 {
+		parts = append(parts, "Wrong Role / Domain / Stack mismatches (strongly down-rank similar titles and domains): "+strings.Join(summary.RoleDomainRejections, ", ")+".")
+	} else {
+		if len(summary.BadFeedbackPatterns) > 0 {
+			parts = append(parts, "Explicitly rated BAD / NOT A FIT by user (strongly down-rank similar roles): "+strings.Join(summary.BadFeedbackPatterns, ", ")+".")
+		}
+		if len(summary.DismissedPatterns) > 0 {
+			parts = append(parts, "Previously dismissed despite high score (score conservatively unless unusually strong fit): "+strings.Join(summary.DismissedPatterns, ", ")+".")
+		}
 	}
 	if len(summary.DismissedSources) > 0 {
 		parts = append(parts, "Low-conversion sources for this user: "+strings.Join(summary.DismissedSources, ", ")+".")
