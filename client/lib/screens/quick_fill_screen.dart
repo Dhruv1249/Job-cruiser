@@ -1233,37 +1233,45 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
 
   Widget _buildSearchBar() {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
-          child: TextField(
-            controller: _searchController,
-            decoration: InputDecoration(
-              hintText: "Search any field name or value (e.g. visa, salary, email)...",
-              prefixIcon: const Icon(Icons.search, size: 20, color: AppColors.outline),
-              suffixIcon: _searchController.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: () {
-                        _searchController.clear();
-                      },
-                    )
-                  : null,
-              filled: true,
-              fillColor: AppColors.surfaceContainerLowest,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: AppColors.outlineVariant),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: AppColors.outlineVariant),
+          child: SizedBox(
+            height: 46,
+            child: TextField(
+              controller: _searchController,
+              textAlignVertical: TextAlignVertical.center,
+              decoration: InputDecoration(
+                hintText: "Search any field name or value (e.g. visa, salary, email)...",
+                prefixIcon: const Icon(Icons.search, size: 20, color: AppColors.outline),
+                suffixIcon: _searchController.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                        },
+                      )
+                    : null,
+                filled: true,
+                fillColor: AppColors.surfaceContainerLowest,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppColors.outlineVariant),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: AppColors.outlineVariant),
+                ),
               ),
             ),
           ),
         ),
         const SizedBox(width: 12),
         Container(
+          height: 46,
+          alignment: Alignment.center,
           decoration: BoxDecoration(
             color: AppColors.surfaceContainerLowest,
             borderRadius: BorderRadius.circular(10),
@@ -1272,6 +1280,7 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
           padding: const EdgeInsets.all(4),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               IconButton(
                 icon: const Icon(Icons.folder_outlined, size: 20),
@@ -1279,6 +1288,11 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
                 color: _viewMode == QuickFillViewMode.categories ? AppColors.primary : AppColors.onSurfaceVariant,
                 style: IconButton.styleFrom(
                   backgroundColor: _viewMode == QuickFillViewMode.categories ? AppColors.primary.withValues(alpha: 0.12) : Colors.transparent,
+                  fixedSize: const Size(36, 36),
+                  minimumSize: const Size(36, 36),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
                 ),
                 onPressed: () {
                   setState(() {
@@ -1293,6 +1307,12 @@ class _QuickFillScreenState extends State<QuickFillScreen> {
                 color: _viewMode == QuickFillViewMode.allCards ? AppColors.primary : AppColors.onSurfaceVariant,
                 style: IconButton.styleFrom(
                   backgroundColor: _viewMode == QuickFillViewMode.allCards ? AppColors.primary.withValues(alpha: 0.12) : Colors.transparent,
+                  fixedSize: const Size(36, 36),
+                  minimumSize: const Size(36, 36),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                ),
                 ),
                 onPressed: () {
                   setState(() {
