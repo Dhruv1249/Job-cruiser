@@ -52,6 +52,16 @@ jobs:
             Type=oneshot
             WorkingDirectory=/home/opc/Job-cruiser/scrapper
             ExecStart=/usr/bin/docker run --rm --net host -e TZ=Asia/Kolkata --env-file /home/opc/Job-cruiser/.env jobcruiser-scraper:latest
+            ExecStopPost=/bin/bash -c '\''if [ -f /run/jobcruiser-scraper.queued ]; then /usr/bin/rm -f /run/jobcruiser-scraper.queued && /usr/bin/systemd-run --on-active=5s --timer-property=AccuracySec=1s /usr/bin/systemctl start --no-block jobcruiser-scraper.service; fi'\''
+            EOF
+
+            cat << "EOF" > /etc/systemd/system/jobcruiser-scraper-dispatch.service
+            [Unit]
+            Description=Queue or Start JobCruiser Scraper Task
+
+            [Service]
+            Type=oneshot
+            ExecStart=/bin/bash -c '\''if /usr/bin/systemctl is-active --quiet jobcruiser-scraper.service; then /usr/bin/touch /run/jobcruiser-scraper.queued && echo "Scraper active; queued follow-up run"; else /usr/bin/rm -f /run/jobcruiser-scraper.queued && /usr/bin/systemctl start --no-block jobcruiser-scraper.service; fi'\''
             EOF
 
             cat << "EOF" > /etc/systemd/system/jobcruiser-scraper.timer
@@ -61,6 +71,7 @@ jobs:
             [Timer]
             OnCalendar=*-*-* 05,09,13,17,21:00:00 Asia/Kolkata
             Persistent=true
+            Unit=jobcruiser-scraper-dispatch.service
 
             [Install]
             WantedBy=timers.target
