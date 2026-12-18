@@ -1054,15 +1054,26 @@ def fetch_single_linkedin_description(
     linkedin_job_identifier = linkedin_id_match.group(1)
 
     logger.debug(f"[enrichment] Fetching description for job {job_identifier} ({job_url}) via proxy={proxy_url or 'direct'}")
-    time.sleep(random.uniform(1.0, 1.6))
+    jitter_delay = random.uniform(1.0, 1.5) if proxy_url else random.uniform(1.5, 2.3)
+    time.sleep(jitter_delay)
 
     if halt_event is not None and halt_event.is_set():
         return None, 429, False
 
+    guest_detail_url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{linkedin_job_identifier}"
     target_detail_url = f"https://www.linkedin.com/jobs/view/{linkedin_job_identifier}"
     request_proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
 
     try:
+        guest_response = enrichment_session.get(
+            guest_detail_url,
+            timeout=12,
+            proxies=request_proxies,
+        )
+        parsed_payload, status_code = parse_linkedin_detail_response(guest_response, job_identifier)
+        if parsed_payload is not None or status_code == 429:
+            return parsed_payload, status_code, False
+
         detail_response = enrichment_session.get(
             target_detail_url,
             timeout=12,
@@ -1141,6 +1152,8 @@ def enrich_linkedin_descriptions(
     job_attempt_counts: dict[str, int] = {}
     consecutive_rate_limits = 0
     halt_event = threading.Event()
+    db_offset = 0
+    seen_exhausted_pages: set[tuple[str, ...]] = set()
 
     while not halt_event.is_set():
         if max_jobs is not None and total_enriched_count >= max_jobs:
@@ -1164,7 +1177,7 @@ def enrich_linkedin_descriptions(
             current_batch_limit = min(batch_size, remaining_quota)
 
         pending_endpoint = (
-            f"{BACKEND_API_URL}/scraper/jobs-without-description?source=linkedin&limit={current_batch_limit}&since_minutes={since_minutes}"
+            f"{BACKEND_API_URL}/scraper/jobs-without-description?source=linkedin&limit={current_batch_limit}&since_minutes={since_minutes}&offset={db_offset}"
         )
         pending_jobs = []
         for fetch_attempt in range(3):
@@ -1192,7 +1205,15 @@ def enrich_linkedin_descriptions(
             and job_attempt_counts.get(job_record.get("id", ""), 0) < max_retries_per_job
         ]
         if not eligible_jobs:
-            break
+            page_signature = tuple(str(job_record.get("id", "")) for job_record in pending_jobs)
+            if len(pending_jobs) < current_batch_limit or page_signature in seen_exhausted_pages:
+                break
+            seen_exhausted_pages.add(page_signature)
+            db_offset += len(pending_jobs)
+            logger.info(f"[enrichment] Advancing pagination offset to {db_offset} past {len(pending_jobs)} resolved/max-retried listings.")
+            continue
+
+        page_signature = tuple(str(job_record.get("id", "")) for job_record in pending_jobs)
 
         logger.info(f"[enrichment] Fetched batch of {len(eligible_jobs)} pending LinkedIn jobs")
 
@@ -1308,6 +1329,16 @@ def enrich_linkedin_descriptions(
                 logger.error(
                     f"[enrichment] Failed to persist batch of {len(batch_enriched_updates)} descriptions after 3 attempts. Retrying jobs in subsequent batches."
                 )
+
+        if not batch_enriched_updates and all(
+            (rid := job_record.get("id", "")) in resolved_job_identifiers
+            or job_attempt_counts.get(rid, 0) >= max_retries_per_job
+            for job_record in pending_jobs
+        ):
+            if len(pending_jobs) < current_batch_limit:
+                break
+            seen_exhausted_pages.add(page_signature)
+            db_offset += len(pending_jobs)
 
         if halt_event.is_set():
             break

@@ -587,6 +587,12 @@ func TestAIMatcherStrictTwoDayCutoffAndOriginalCurrencyPrompt(t *testing.T) {
 		if strings.Contains(sqlStmt, "INTERVAL '14 days'") {
 			t.Fatalf("unexpected 14-day window still present in matcher SQL query:\n%s", sqlStmt)
 		}
+		if !strings.Contains(sqlStmt, "LENGTH(COALESCE(j.raw_desc, '')) >= 80") {
+			t.Fatalf("expected non-empty LinkedIn JD gate (>= 80 chars) in matcher SQL query, got:\n%s", sqlStmt)
+		}
+	}
+	if strings.Contains(recentSQL, "NOT EXISTS (SELECT 1 FROM scraper_runs") {
+		t.Fatalf("unexpected 2-hour scraper_runs bypass allowing empty LinkedIn JDs into AI matcher:\n%s", recentSQL)
 	}
 
 	instruction := services.BuildBatchMatchSystemInstructionForTest(2)

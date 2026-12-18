@@ -2156,7 +2156,7 @@ func IsScraperRunActive(ctx context.Context, databasePool *pgxpool.Pool) bool {
 		return false
 	}
 	var isActive bool
-	query := `SELECT EXISTS (SELECT 1 FROM scraper_runs WHERE status = 'running' AND started_at >= NOW() - INTERVAL '2 hours');`
+	query := `SELECT EXISTS (SELECT 1 FROM scraper_runs WHERE status = 'running' AND started_at >= NOW() - INTERVAL '8 hours');`
 	queryError := databasePool.QueryRow(ctx, query).Scan(&isActive)
 	if queryError != nil {
 		return false
@@ -2172,8 +2172,7 @@ const recentUnevaluatedJobsSQL = `
 		  AND j.scraped_at >= NOW() - INTERVAL '2 days'
 		  AND (
 			j.source != 'linkedin'
-			OR LENGTH(COALESCE(j.raw_desc, '')) > 100
-			OR NOT EXISTS (SELECT 1 FROM scraper_runs WHERE status = 'running' AND started_at >= NOW() - INTERVAL '2 hours')
+			OR LENGTH(COALESCE(j.raw_desc, '')) >= 80
 		  )
 		ORDER BY j.scraped_at DESC;
 	`
@@ -2184,6 +2183,10 @@ const unmatchedJobsForSingleUserSQL = `
 		LEFT JOIN companies c ON j.company_id = c.id
 		WHERE j.ai_evaluated = true
 		  AND j.scraped_at >= NOW() - INTERVAL '2 days'
+		  AND (
+			j.source != 'linkedin'
+			OR LENGTH(COALESCE(j.raw_desc, '')) >= 80
+		  )
 		  AND NOT EXISTS (
 			SELECT 1 FROM user_job_matches ujm
 			WHERE ujm.job_id = j.id AND ujm.user_id = $1

@@ -1040,16 +1040,22 @@ func (h *IngestHandler) GetJobsWithoutDescription(c *gin.Context) {
 		sinceMinutes = parsedSinceMinutes
 	}
 
+	offsetStr := c.DefaultQuery("offset", "0")
+	offset := 0
+	if parsedOffset, err := strconv.Atoi(offsetStr); err == nil && parsedOffset > 0 {
+		offset = parsedOffset
+	}
+
 	query := `
 		SELECT id, url, title
 		FROM jobs
 		WHERE source = $1 
-		  AND (raw_desc IS NULL OR raw_desc = '')
+		  AND (raw_desc IS NULL OR LENGTH(TRIM(raw_desc)) < 80)
 		  AND scraped_at >= NOW() - ($3 || ' minutes')::interval
 		ORDER BY scraped_at DESC
-		LIMIT $2;
+		LIMIT $2 OFFSET $4;
 	`
-	rows, err := h.DB.Query(c.Request.Context(), query, source, limit, strconv.Itoa(sinceMinutes))
+	rows, err := h.DB.Query(c.Request.Context(), query, source, limit, strconv.Itoa(sinceMinutes), offset)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to query pending description jobs"})
 		return
@@ -1095,6 +1101,14 @@ func (h *IngestHandler) EnrichJobDescriptions(c *gin.Context) {
 	query := `
 		UPDATE jobs
 		SET raw_desc = batch_data.description,
+		    ai_evaluated = CASE
+		        WHEN COALESCE(LENGTH(TRIM(jobs.raw_desc)), 0) < 80 AND LENGTH(TRIM(batch_data.description)) >= 80 THEN false
+		        ELSE jobs.ai_evaluated
+		    END,
+		    ai_evaluated_at = CASE
+		        WHEN COALESCE(LENGTH(TRIM(jobs.raw_desc)), 0) < 80 AND LENGTH(TRIM(batch_data.description)) >= 80 THEN NULL
+		        ELSE jobs.ai_evaluated_at
+		    END,
 		    search_tsv = setweight(to_tsvector('english', COALESCE(jobs.title, '')), 'A') ||
 		                 setweight(to_tsvector('english', COALESCE((SELECT c.name FROM companies c WHERE c.id = jobs.company_id), '') || ' ' || COALESCE(jobs.tags::text, '')), 'B') ||
 		                 setweight(to_tsvector('english', COALESCE(jobs.summary, '') || ' ' || COALESCE(jobs.location, '')), 'C') ||
@@ -1102,16 +1116,38 @@ func (h *IngestHandler) EnrichJobDescriptions(c *gin.Context) {
 		FROM (
 			SELECT unnest($1::uuid[]) AS id, unnest($2::text[]) AS description
 		) AS batch_data
-		WHERE jobs.id = batch_data.id;
+		WHERE jobs.id = batch_data.id
+		RETURNING jobs.id;
 	`
-	cmdTag, execErr := h.DB.Exec(ctx, query, ids, descriptions)
+	rowsUpdated, execErr := h.DB.Query(ctx, query, ids, descriptions)
 	if execErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update descriptions: " + execErr.Error()})
 		return
 	}
+	var updatedIDs []string
+	for rowsUpdated.Next() {
+		var updatedID string
+		if scanErr := rowsUpdated.Scan(&updatedID); scanErr == nil {
+			updatedIDs = append(updatedIDs, updatedID)
+		}
+	}
+	rowsUpdated.Close()
+
+	if len(updatedIDs) > 0 {
+		_, _ = h.DB.Exec(ctx, `
+			DELETE FROM user_job_matches ujm
+			WHERE ujm.job_id = ANY($1::uuid[])
+			  AND COALESCE(ujm.user_feedback, '') = ''
+			  AND COALESCE(ujm.is_dismissed, false) = false
+			  AND NOT EXISTS (
+				SELECT 1 FROM applications a
+				WHERE a.job_id = ujm.job_id AND a.user_id = ujm.user_id
+			  );
+		`, updatedIDs)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message":       "Descriptions updated successfully",
-		"updated_count": cmdTag.RowsAffected(),
+		"updated_count": len(updatedIDs),
 	})
 }

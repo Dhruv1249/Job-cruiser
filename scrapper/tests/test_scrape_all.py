@@ -1330,6 +1330,53 @@ class TestDirectCareerProcessing(unittest.TestCase):
         self.assertEqual(total_enriched, 1)
         self.assertEqual(mock_requests_post.call_count, 3)
 
+    @patch("scrape_all.requests.get")
+    @patch("scrape_all.requests.post")
+    @patch("scrape_all.fetch_single_linkedin_description")
+    def test_enrich_linkedin_descriptions_advances_offset_past_exhausted_page(
+        self, mock_fetch_single, mock_requests_post, mock_requests_get
+    ):
+        """
+        Verify enrichment paginates past a full page of max-retried jobs instead of exiting early.
+        """
+        page0_item_1 = {"id": "job-stuck-1", "url": "https://www.linkedin.com/jobs/view/101"}
+        page0_item_2 = {"id": "job-stuck-2", "url": "https://www.linkedin.com/jobs/view/102"}
+        page1_item_1 = {"id": "job-page1-1", "url": "https://www.linkedin.com/jobs/view/201"}
+
+        def fake_get(url, **kwargs):
+            resp = Mock(status_code=200)
+            if "offset=0" in url:
+                resp.json.return_value = {"data": [page0_item_1, page0_item_2]}
+            elif "offset=2" in url:
+                resp.json.return_value = {"data": [page1_item_1]}
+            else:
+                resp.json.return_value = {"data": []}
+            return resp
+
+        mock_requests_get.side_effect = fake_get
+        mock_requests_post.return_value = Mock(status_code=200)
+
+        def fake_fetch(job_record, session, halt_event=None, proxy_url=None):
+            if job_record["id"] == "job-page1-1":
+                return ({"id": "job-page1-1", "description_text": "Recovered page 1 JD"}, 200, False)
+            return (None, 429, False)
+
+        mock_fetch_single.side_effect = fake_fetch
+
+        with patch("scrape_all.time.sleep", return_value=None):
+            total_enriched = enrich_linkedin_descriptions(
+                cooldown_seconds=0,
+                batch_size=2,
+                max_jobs=None,
+                since_minutes=60,
+                max_workers=1,
+                max_retries_per_job=1,
+            )
+
+        self.assertEqual(total_enriched, 1)
+        requested_urls = [call.args[0] for call in mock_requests_get.call_args_list]
+        self.assertTrue(any("offset=2" in u for u in requested_urls))
+
 
 if __name__ == "__main__":
     unittest.main()
