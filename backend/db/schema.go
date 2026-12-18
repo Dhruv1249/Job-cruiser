@@ -400,6 +400,8 @@ var schemaQueries = []string{
 		first_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 	);`,
 	`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS search_tsv tsvector;`,
+	`ALTER TABLE companies ADD COLUMN IF NOT EXISTS ats_probed_at TIMESTAMPTZ;`,
+	`CREATE INDEX IF NOT EXISTS idx_companies_ats_probed_at ON companies(ats_probed_at ASC NULLS FIRST);`,
 	`CREATE INDEX IF NOT EXISTS idx_companies_lower_name ON companies(LOWER(name));`,
 	`CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id) WHERE is_read = false;`,
 	`CREATE INDEX IF NOT EXISTS idx_jobs_lower_source_scraped ON jobs(LOWER(source), scraped_at DESC);`,

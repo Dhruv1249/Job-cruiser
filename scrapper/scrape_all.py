@@ -49,6 +49,8 @@ STREAM_INGEST_LOCK = threading.Lock()
 SEEN_STREAM_KEYS: set = set()
 STREAM_AGGREGATED_JOBS: list[dict] = []
 TOTAL_STREAM_JOBS_ADDED = 0
+KNOWN_ATS_LOCK = threading.Lock()
+KNOWN_ATS_CACHE: set[tuple[str, str]] = set()
 
 
 def stream_ingest_jobs(new_jobs: list[dict], run_id: str | None) -> int:
@@ -77,10 +79,16 @@ def stream_ingest_jobs(new_jobs: list[dict], run_id: str | None) -> int:
         return 0
 
     for job_record in unique_batch:
+        candidate_pairs: list[tuple[str, str]] = []
         job_url = job_record.get("absolute_url") or ""
         discovered_ats = extract_ats_slug(job_url)
         if discovered_ats:
-            register_discovered_ats_slug(discovered_ats[0], discovered_ats[1])
+            candidate_pairs.append(discovered_ats)
+        raw_desc = job_record.get("raw_description") or ""
+        if raw_desc:
+            candidate_pairs.extend(extract_ats_slugs_from_text(raw_desc))
+        for ats_platform, ats_slug in candidate_pairs:
+            register_discovered_ats_slug(ats_platform, ats_slug)
 
     ingest_request_headers = {
         "X-Ingest-Key": INGEST_API_KEY,
@@ -127,38 +135,81 @@ def retry_with_backoff(func, max_attempts, backoff_seconds, label):
 
 
 DEFAULT_KEYWORDS = [
-    "backend engineer",
     "software engineer",
-    "golang developer",
-    "python developer",
+    "software developer",
+    "sde i",
+    "backend engineer",
+    "backend developer",
     "full stack engineer",
+    "full stack developer",
     "frontend engineer",
+    "product engineer",
+    "founding engineer",
+    "founding backend engineer",
+    "distributed systems engineer",
+    "microservices engineer",
+    "new grad software engineer",
+    "graduate software engineer",
+    "junior software engineer",
+    "junior backend engineer",
+    "software engineer intern",
+    "backend intern",
+    "devops intern",
+    "sre intern",
+    "golang developer",
+    "golang engineer",
+    "rust developer",
+    "rust engineer",
+    "c++ engineer",
+    "systems engineer",
+    "embedded software engineer",
+    "firmware engineer",
+    "linux kernel developer",
+    "operating systems engineer",
+    "low level software engineer",
+    "python developer",
+    "python backend engineer",
+    "node.js developer",
+    "typescript developer",
+    "react developer",
+    "next.js developer",
+    "fastapi developer",
+    "flutter developer",
+    "android developer",
+    "mobile engineer",
     "cloud engineer",
     "devops engineer",
     "site reliability engineer",
     "platform engineer",
     "infrastructure engineer",
-    "systems engineer",
-    "rust developer",
-    "c++ engineer",
-    "distributed systems engineer",
-    "microservices engineer",
-    "data engineer",
-    "mlops engineer",
-    "ai infrastructure engineer",
-    "genai engineer",
     "kubernetes engineer",
     "aws engineer",
-    "node.js developer",
-    "react developer",
-    "typescript developer",
-    "founding engineer",
-    "software engineer intern",
-    "graduate software engineer",
-    "new grad software engineer",
-    "junior backend engineer",
-    "junior devops engineer",
-    "sde i",
+    "gcp engineer",
+    "ai engineer",
+    "genai engineer",
+    "llm engineer",
+    "applied ai engineer",
+    "machine learning engineer",
+    "mlops engineer",
+    "data engineer",
+    "data platform engineer",
+    "solutions engineer",
+    "forward deployed engineer",
+]
+
+CITY_SPLIT_INDIA_KEYWORDS = [
+    "software engineer",
+    "backend engineer",
+    "full stack engineer",
+    "devops engineer",
+    "data engineer",
+]
+
+INDIA_HUB_CITIES = [
+    "Bengaluru",
+    "Hyderabad",
+    "Pune",
+    "Gurugram",
 ]
 
 
@@ -184,10 +235,12 @@ SINGLE_CALL_FEED_SITES = [
     Site.WEWORKREMOTELY,
     Site.HN_HIRING,
     Site.YC_STARTUP,
-    Site.THE_MUSE,
     Site.HIMALAYAS,
     Site.JOBSPRESSO,
     Site.WORKING_NOMADS,
+    Site.REMOTIVE,
+    Site.ARBEITNOW,
+    Site.JOBICY,
 ]
 
 KEYWORD_SEARCHABLE_INDIA_SITES = [
@@ -200,12 +253,12 @@ KEYWORD_SEARCHABLE_INDIA_SITES = [
 
 KEYWORD_SEARCHABLE_REMOTE_SITES = [
     Site.INDEED,
-    Site.DICE,
     Site.AMAZON,
     Site.GOOGLE_CAREERS,
     Site.MICROSOFT,
-    Site.WELLFOUND,
 ]
+
+SKIPPED_ATS_PLATFORMS = frozenset({"icims", "jobvite", "ultipro"})
 
 PROXY_REQUIRED_SITES = {
     Site.LINKEDIN,
@@ -218,13 +271,23 @@ ATS_DETECTION_PATTERNS = [
     (re.compile(r"jobs\.lever\.co/([a-zA-Z0-9_\-\.]+)"), "lever"),
     (re.compile(r"jobs\.ashbyhq\.com/([a-zA-Z0-9_\-\.]+)"), "ashby"),
     (re.compile(r"jobs\.smartrecruiters\.com/([a-zA-Z0-9_\-\.]+)"), "smartrecruiters"),
-    (re.compile(r"([a-z0-9-]+)\.wd\d+\.myworkdaysite\.com"), "workday"),
+    (re.compile(r"([a-z0-9-]+)\.wd\d+\.myworkday(?:site|jobs)\.com"), "workday"),
+    (re.compile(r"apply\.workable\.com/([a-zA-Z0-9_\-\.]+)"), "workable"),
+    (re.compile(r"ats\.rippling\.com/([a-zA-Z0-9_\-\.]+)"), "rippling"),
+    (re.compile(r"([a-z0-9-]+)\.breezy\.hr"), "breezy"),
     (re.compile(r"([a-z0-9-]+)\.fa\.oraclecloud\.com"), "oracle_cloud"),
     (re.compile(r"([a-z0-9-]+)\.icims\.com"), "icims"),
     (re.compile(r"([a-z0-9-]+)\.successfactors\.(?:com|eu)/careers"), "successfactors"),
     (re.compile(r"[/?]jv/([a-zA-Z0-9_\-]+)(?:/|$)", re.IGNORECASE), "jobvite"),
     (re.compile(r"recruiting\.ultipro\.com/([a-zA-Z0-9_\-]+)"), "ultipro"),
 ]
+
+WORKDAY_JUNK_TENANTS = frozenset({"wd1", "wd3", "wd5", "wd12", "workday", "myworkdayjobs", "myworkdaysite", "www"})
+ICIMS_JUNK_SUBDOMAINS = frozenset({"www", "cookie-policy-scripts", "login", "static"})
+SUCCESSFACTORS_HOST_REGEX = re.compile(r"^career\d+$")
+WORKDAY_LOCALE_SEGMENT_REGEX = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
+BREEZY_JUNK_SUBDOMAINS = frozenset({"app", "www", "breezy", "cdn", "static"})
+ATS_TEXT_URL_REGEX = re.compile(r"https?://[^\s\"'<>()\[\]]+")
 
 VALID_ATS_SLUG_REGEX = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_\-\.]{0,98}[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
 
@@ -274,17 +337,24 @@ def fetch_ats_slugs() -> dict[str, list[str]]:
 
 def register_discovered_ats_slug(platform_name: str, company_slug: str) -> None:
     """
-    Registers a newly discovered ATS company slug with the backend API.
+    Registers a newly discovered ATS company slug with the backend API, deduplicating within the current run.
     """
-    if not company_slug or not is_valid_ats_slug(company_slug):
+    normalized_platform = (platform_name or "").strip().lower()
+    normalized_slug = (company_slug or "").strip().lower()
+    if not normalized_platform or not normalized_slug or not is_valid_ats_slug(normalized_slug):
         return
+    cache_key = (normalized_platform, normalized_slug)
+    with KNOWN_ATS_LOCK:
+        if cache_key in KNOWN_ATS_CACHE:
+            return
+        KNOWN_ATS_CACHE.add(cache_key)
     request_headers = {
         "X-Ingest-Key": INGEST_API_KEY,
         "Content-Type": "application/json",
     }
     request_payload = {
-        "platform": platform_name,
-        "slug": company_slug.strip().lower(),
+        "platform": normalized_platform,
+        "slug": normalized_slug,
     }
     try:
         requests.post(
@@ -294,7 +364,7 @@ def register_discovered_ats_slug(platform_name: str, company_slug: str) -> None:
             timeout=10,
         )
     except Exception as e:
-        logger.error(f"[ats-discovery] Error registering discovered slug {platform_name} {company_slug}: {e}")
+        logger.error(f"[ats-discovery] Error registering discovered slug {normalized_platform} {normalized_slug}: {e}")
 
 
 def generate_career_page_candidates(company_name: str, company_domain: str = "") -> list[str]:
@@ -344,6 +414,9 @@ def probe_single_career_page(company_name: str, company_domain: str = "") -> tup
             for pattern, platform_name in ATS_DETECTION_PATTERNS:
                 url_match = pattern.search(response.url)
                 if url_match:
+                    extracted = extract_ats_slug(response.url)
+                    if extracted:
+                        return extracted[0], extracted[1], response.url
                     slug_candidate = url_match.group(1).lower().strip("/")
                     if is_valid_ats_slug(slug_candidate):
                         return platform_name, slug_candidate, response.url
@@ -357,6 +430,7 @@ def probe_single_career_page(company_name: str, company_domain: str = "") -> tup
             logger.debug(f"[ats-discovery] Probe failed for {candidate_url}: {type(probe_error).__name__}: {probe_error}")
             continue
     return None
+
 
 
 def probe_unmapped_companies(concurrency: int = 20, max_probes_per_run: int = 500) -> int:
@@ -430,6 +504,7 @@ def start_run() -> str | None:
     return None
 
 
+
 def finish_run(run_id: str, run_status: str, error_message: str | None = None, source_statistics: dict | None = None, total_jobs: int = 0) -> None:
     """
     Notifies the backend telemetry system that the scraper run has concluded.
@@ -496,6 +571,7 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
     if not job_url:
         return None
 
+
     normalized_url = job_url.lower()
 
     if "boards.greenhouse.io/" in normalized_url or "boards-api.greenhouse.io/" in normalized_url:
@@ -530,12 +606,57 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
                 if is_valid_ats_slug(slug):
                     return "smartrecruiters", slug
 
-    if ".myworkdaysite.com/" in normalized_url:
+    if "apply.workable.com/" in normalized_url:
+        url_components = [component for component in job_url.split("/") if component]
+        for index, component in enumerate(url_components):
+            if "workable.com" in component and index + 1 < len(url_components):
+                slug = url_components[index + 1].split("?")[0].split("#")[0].strip().lower()
+                if slug not in ("api", "jobs", "j") and is_valid_ats_slug(slug):
+                    return "workable", slug
+
+    if "ats.rippling.com/" in normalized_url:
+        url_components = [component for component in job_url.split("/") if component]
+        for index, component in enumerate(url_components):
+            if "rippling.com" in component and index + 1 < len(url_components):
+                slug = url_components[index + 1].split("?")[0].split("#")[0].strip().lower()
+                if slug not in ("api", "jobs", "www") and is_valid_ats_slug(slug):
+                    return "rippling", slug
+
+    if ".breezy.hr" in normalized_url:
         host_domain = job_url.split("://")[-1].split("/")[0]
-        if "myworkdaysite.com" in host_domain:
-            slug = host_domain.split(".")[0].strip().lower()
-            if is_valid_ats_slug(slug):
-                return "workday", slug
+        slug = host_domain.split(".")[0].strip().lower()
+        if slug not in BREEZY_JUNK_SUBDOMAINS and is_valid_ats_slug(slug):
+            return "breezy", slug
+
+    if ".myworkdaysite.com/" in normalized_url or ".myworkdayjobs.com/" in normalized_url:
+        without_scheme = job_url.split("://")[-1]
+        host_domain = without_scheme.split("/")[0].lower()
+        host_parts = host_domain.split(".")
+        if len(host_parts) >= 4 and host_parts[1].startswith("wd") and host_parts[2] in ("myworkdayjobs", "myworkdaysite"):
+            tenant = host_parts[0].strip()
+            shard = host_parts[1].strip()
+            domain_tag = host_parts[2].strip()
+            if tenant and tenant not in WORKDAY_JUNK_TENANTS:
+                path_segments = [
+                    seg.split("?")[0].split("#")[0].strip().lower()
+                    for seg in without_scheme.split("/")[1:]
+                    if seg.split("?")[0].split("#")[0].strip()
+                ]
+                site_segment = ""
+                for segment in path_segments:
+                    if WORKDAY_LOCALE_SEGMENT_REGEX.match(segment):
+                        continue
+                    if segment in ("recruiting", "wday", "cxs"):
+                        continue
+                    if segment == tenant:
+                        continue
+                    if segment in ("job", "details", "jobs"):
+                        break
+                    site_segment = segment
+                    break
+                encoded_slug = f"{tenant}.{shard}.{domain_tag}.{site_segment}" if site_segment else f"{tenant}.{shard}.{domain_tag}"
+                if is_valid_ats_slug(encoded_slug):
+                    return "workday", encoded_slug
 
     if ".fa.oraclecloud.com" in normalized_url:
         host_domain = job_url.split("://")[-1].split("/")[0]
@@ -546,13 +667,18 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
     if ".icims.com" in normalized_url:
         host_domain = job_url.split("://")[-1].split("/")[0]
         slug = host_domain.split(".")[0].strip().lower()
-        if is_valid_ats_slug(slug):
+        if slug not in ICIMS_JUNK_SUBDOMAINS and not slug.startswith("internal") and is_valid_ats_slug(slug):
             return "icims", slug
 
     if ".successfactors." in normalized_url:
+        company_param_match = re.search(r"[?&]company=([a-zA-Z0-9_\-]+)", job_url)
+        if company_param_match:
+            slug = company_param_match.group(1).strip().lower()
+            if is_valid_ats_slug(slug):
+                return "successfactors", slug
         host_domain = job_url.split("://")[-1].split("/")[0]
         slug = host_domain.split(".")[0].strip().lower()
-        if is_valid_ats_slug(slug):
+        if not SUCCESSFACTORS_HOST_REGEX.match(slug) and is_valid_ats_slug(slug):
             return "successfactors", slug
 
     if "jobvite.com" in normalized_url:
@@ -579,6 +705,23 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
     return None
 
 
+def extract_ats_slugs_from_text(text: str) -> list[tuple[str, str]]:
+    """
+    Scans free-form job description text for embedded ATS URLs and returns unique (platform, slug) pairs.
+    """
+    if not text:
+        return []
+    discovered: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for url_candidate in ATS_TEXT_URL_REGEX.findall(text):
+        cleaned_url = url_candidate.rstrip(".,;:)")
+        parsed = extract_ats_slug(cleaned_url)
+        if parsed and parsed not in seen:
+            seen.add(parsed)
+            discovered.append(parsed)
+    return discovered
+
+
 INDIAN_LOCATIONS = [
     "india", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "delhi", "noida",
     "gurgaon", "gurugram", "chennai", "kolkata", "ahmedabad", "indore", "kochi", "trivandrum",
@@ -602,9 +745,23 @@ EXPLICIT_NON_INDIA_RESTRICTIONS = [
 ]
 
 
-def is_location_in_scope(location_string: str, is_remote_position: bool = False) -> bool:
+VISA_SPONSORSHIP_INDICATORS = [
+    "visa sponsorship",
+    "sponsor visa",
+    "relocation assistance",
+    "relocation package",
+    "work permit sponsorship",
+]
+
+
+def is_location_in_scope(
+    location_string: str,
+    is_remote_position: bool = False,
+    description: str = "",
+) -> bool:
     """
-    Evaluates whether a job position is in scope for Indian candidates or global remote seekers.
+    Evaluates whether a job position is in scope for Indian candidates, global remote seekers,
+    or roles explicitly offering international visa sponsorship.
     """
     if not location_string:
         return True
@@ -623,6 +780,11 @@ def is_location_in_scope(location_string: str, is_remote_position: bool = False)
 
     if any(indicator in normalized_location for indicator in REMOTE_INDICATORS):
         return True
+
+    if description:
+        normalized_desc = description.lower()
+        if any(indicator in normalized_desc for indicator in VISA_SPONSORSHIP_INDICATORS):
+            return True
 
     return False
 
@@ -731,6 +893,15 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
     """
     Scrapes job listings for a designated company slug on a specific ATS platform.
     """
+    if platform_name.lower() in SKIPPED_ATS_PLATFORMS:
+        logger.debug(f"[{platform_name}:{company_slug}] Skipping blocked or unimplemented ATS platform")
+        return {
+            "company": company_slug,
+            "platform": platform_name,
+            "jobs": [],
+            "status": "skipped",
+        }
+
     logger.info(f"[{platform_name}:{company_slug}] Starting scrape")
     start_time = time.time()
     extracted_jobs = []
@@ -752,7 +923,11 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
             for job_row in scraped_dataframe.itertuples():
                 normalized_post = normalize_job_post(job_row, platform_name, company_slug)
                 is_remote_flag = getattr(job_row, "is_remote", False) or "remote" in normalized_post["location"].lower()
-                if is_location_in_scope(normalized_post["location"], is_remote_flag):
+                if is_location_in_scope(
+                    normalized_post["location"],
+                    is_remote_flag,
+                    normalized_post.get("raw_description", ""),
+                ):
                     extracted_jobs.append(normalized_post)
                 else:
                     logger.debug(f"[{platform_name}:{company_slug}] Filtered out '{normalized_post['title']}' at '{normalized_post['location']}' (not in scope)")
@@ -895,7 +1070,11 @@ def process_direct_career_company(
                     continue
 
                 is_remote_flag = getattr(job, "is_remote", False) or "remote" in normalized_post["location"].lower()
-                if is_location_in_scope(normalized_post["location"], is_remote_flag):
+                if is_location_in_scope(
+                    normalized_post["location"],
+                    is_remote_flag,
+                    normalized_post.get("raw_description", ""),
+                ):
                     extracted_jobs.append(normalized_post)
                 else:
                     logger.debug(
@@ -1401,6 +1580,7 @@ def probe_oracle_cloud_site_number(tenant: str) -> str | None:
     return None
 
 
+
 ORACLE_SITE_NUMBER_CACHE: dict[str, str] = {}
 ORACLE_SITE_CACHE_LOCK = threading.Lock()
 
@@ -1458,7 +1638,11 @@ def scrape_single_oracle_cloud_tenant(
         for job_post in job_response.jobs:
             normalized = normalize_job_post(job_post, Site.ORACLE_CLOUD.value, company_name)
             is_remote_flag = getattr(job_post, "is_remote", False) or "remote" in normalized["location"].lower()
-            if is_location_in_scope(normalized["location"], is_remote_flag):
+            if is_location_in_scope(
+                normalized["location"],
+                is_remote_flag,
+                normalized.get("raw_description", ""),
+            ):
                 extracted_jobs.append(normalized)
         elapsed = time.time() - start_time
         logger.info(f"[oracle_cloud:{tenant}] '{keyword}' → {len(extracted_jobs)} in-scope jobs in {elapsed:.1f}s")
@@ -1486,6 +1670,12 @@ def run_orchestration(target_platform: str | None = None) -> dict:
         target_platform = target_platform.strip().lower()
 
     active_ats_platform_slugs = fetch_ats_slugs()
+
+    with KNOWN_ATS_LOCK:
+        KNOWN_ATS_CACHE.clear()
+        for plat, slug_list in active_ats_platform_slugs.items():
+            for existing_slug in slug_list:
+                KNOWN_ATS_CACHE.add((plat.strip().lower(), existing_slug.strip().lower()))
     
     total_ats_count = sum(len(slugs) for slugs in active_ats_platform_slugs.values())
     keyword_count = len(KEYWORDS)
@@ -1532,7 +1722,7 @@ def run_orchestration(target_platform: str | None = None) -> dict:
 
             company_futures = []
             for platform_name, company_slugs in active_ats_platform_slugs.items():
-                if platform_name == Site.ORACLE_CLOUD.value:
+                if platform_name == Site.ORACLE_CLOUD.value or platform_name.lower() in SKIPPED_ATS_PLATFORMS:
                     continue
                 if target_platform is not None and target_platform != platform_name:
                     continue
@@ -1611,7 +1801,11 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                         or getattr(job_row, "is_remote", False)
                         or "remote" in normalized_post["location"].lower()
                     )
-                    if is_location_in_scope(normalized_post["location"], is_remote_flag):
+                    if is_location_in_scope(
+                    normalized_post["location"],
+                    is_remote_flag,
+                    normalized_post.get("raw_description", ""),
+                ):
                         parsed_posts.append(normalized_post)
 
                 logger.info(f"[{telemetry_key}] Got {len(scraped_dataframe)} raw → {len(parsed_posts)} in-scope in {elapsed_time:.1f}s")
@@ -1652,6 +1846,15 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                                 scrape_board_site_keyword, remote_site, search_term, None, True
                             )
                         )
+
+                if target_platform is None or target_platform == Site.INDEED.value:
+                    for city_keyword in CITY_SPLIT_INDIA_KEYWORDS:
+                        for city_name in INDIA_HUB_CITIES:
+                            board_futures.append(
+                                primary_executor.submit(
+                                    scrape_board_site_keyword, Site.INDEED, city_keyword, city_name, False
+                                )
+                            )
             
                 active_oracle_tenants = list(ORACLE_CLOUD_TENANTS)
                 known_oracle_tenants = {item["tenant"].lower() for item in active_oracle_tenants}
@@ -1682,6 +1885,24 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                 f"[orchestrator] Total futures submitted: {len(company_futures) + len(board_futures)}"
             )
 
+            enrichment_stop_event = threading.Event()
+            background_enrichment_future = None
+            if (target_platform is None or target_platform == Site.LINKEDIN.value) and board_futures:
+                def run_periodic_enrichment() -> None:
+                    while not enrichment_stop_event.wait(timeout=180):
+                        try:
+                            enrich_linkedin_descriptions(
+                                cooldown_seconds=2,
+                                batch_size=50,
+                                max_jobs=100,
+                                since_minutes=1440,
+                                max_workers=None,
+                            )
+                        except Exception as periodic_err:
+                            logger.debug(f"[enrichment] Background periodic pass skipped: {periodic_err}")
+
+                background_enrichment_future = primary_executor.submit(run_periodic_enrichment)
+
             for completed_future in as_completed(company_futures):
                 execution_result = completed_future.result()
                 run_manifest.append(
@@ -1695,6 +1916,13 @@ def run_orchestration(target_platform: str | None = None) -> dict:
 
             for completed_future in as_completed(board_futures):
                 completed_future.result()
+
+            enrichment_stop_event.set()
+            if background_enrichment_future is not None:
+                try:
+                    background_enrichment_future.result()
+                except Exception:
+                    pass
 
             if target_platform is None or target_platform == Site.LINKEDIN.value:
                 try:

@@ -12,6 +12,7 @@ from scrape_all import (
     run_orchestration,
     is_location_in_scope,
     extract_ats_slug,
+    extract_ats_slugs_from_text,
     is_valid_ats_slug,
     sanitize_company_name,
     enrich_linkedin_descriptions,
@@ -21,6 +22,13 @@ from scrape_all import (
     is_valid_direct_career_post,
     validate_proxy,
     filter_healthy_proxies,
+    process_company,
+    SINGLE_CALL_FEED_SITES,
+    KEYWORD_SEARCHABLE_REMOTE_SITES,
+    SKIPPED_ATS_PLATFORMS,
+    DEFAULT_KEYWORDS,
+    CITY_SPLIT_INDIA_KEYWORDS,
+    INDIA_HUB_CITIES,
 )
 
 
@@ -1376,6 +1384,114 @@ class TestDirectCareerProcessing(unittest.TestCase):
         self.assertEqual(total_enriched, 1)
         requested_urls = [call.args[0] for call in mock_requests_get.call_args_list]
         self.assertTrue(any("offset=2" in u for u in requested_urls))
+
+    def test_extract_ats_slug_workday_workable_and_junk_rejection(self):
+        """
+        Verify extract_ats_slug parses Workday myworkdayjobs/myworkdaysite, Workable, and rejects junk tokens.
+        """
+        self.assertEqual(
+            extract_ats_slug("https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site/job/Dublin/SE"),
+            ("workday", "salesforce.wd12.myworkdayjobs.external_career_site"),
+        )
+        self.assertEqual(
+            extract_ats_slug("https://acme.wd5.myworkdaysite.com/recruiting/acme/Careers/job/Remote"),
+            ("workday", "acme.wd5.myworkdaysite.careers"),
+        )
+        self.assertEqual(
+            extract_ats_slug("https://apply.workable.com/skroutz/j/D32AD2F7F3/"),
+            ("workable", "skroutz"),
+        )
+        self.assertEqual(
+            extract_ats_slug("https://career4.successfactors.com/career?company=sap&site=1"),
+            ("successfactors", "sap"),
+        )
+        self.assertIsNone(extract_ats_slug("https://wd1.myworkdayjobs.com/en-US/jobs"))
+        self.assertIsNone(extract_ats_slug("https://cookie-policy-scripts.icims.com/jobs/search"))
+        self.assertIsNone(extract_ats_slug("https://www.icims.com/"))
+
+    def test_active_site_lists_exclude_dead_and_include_working_feeds(self):
+        """
+        Verify dead sites are excluded and Remotive, Arbeitnow, and Jobicy are enabled.
+        """
+        self.assertIn(Site.REMOTIVE, SINGLE_CALL_FEED_SITES)
+        self.assertIn(Site.ARBEITNOW, SINGLE_CALL_FEED_SITES)
+        self.assertIn(Site.JOBICY, SINGLE_CALL_FEED_SITES)
+        self.assertNotIn(Site.THE_MUSE, SINGLE_CALL_FEED_SITES)
+        self.assertNotIn(Site.WELLFOUND, KEYWORD_SEARCHABLE_REMOTE_SITES)
+        self.assertNotIn(Site.DICE, KEYWORD_SEARCHABLE_REMOTE_SITES)
+
+    @patch("scrape_all.scrape_jobs")
+    def test_process_company_skips_blocked_and_unimplemented_ats(self, mock_scrape_jobs):
+        """
+        Verify process_company skips platforms in SKIPPED_ATS_PLATFORMS without hitting network.
+        """
+        for platform in ("icims", "jobvite", "ultipro"):
+            self.assertIn(platform, SKIPPED_ATS_PLATFORMS)
+            result = process_company("test-slug", platform)
+            self.assertEqual(result["status"], "skipped")
+            self.assertEqual(result["jobs"], [])
+        mock_scrape_jobs.assert_not_called()
+
+    def test_is_location_in_scope_accepts_visa_sponsorship_roles(self):
+        """
+        Verify non-Indian roles with explicit visa sponsorship are kept in scope unless restricted.
+        """
+        self.assertTrue(
+            is_location_in_scope(
+                "Berlin, Germany",
+                False,
+                description="Full relocation and visa sponsorship provided.",
+            )
+        )
+        self.assertFalse(
+            is_location_in_scope(
+                "US Remote Only",
+                False,
+                description="Visa sponsorship available.",
+            )
+        )
+
+    def test_extract_ats_slug_rippling_and_breezy(self):
+        """
+        Verify extract_ats_slug parses Rippling ATS and BreezyHR URLs while ignoring generic hosts.
+        """
+        self.assertEqual(
+            extract_ats_slug("https://ats.rippling.com/acme-corp/jobs/96601a74-e7b6-469d"),
+            ("rippling", "acme-corp"),
+        )
+        self.assertEqual(
+            extract_ats_slug("https://startup-x.breezy.hr/p/98323abf2296-backend"),
+            ("breezy", "startup-x"),
+        )
+        self.assertIsNone(extract_ats_slug("https://app.breezy.hr/login"))
+
+    def test_extract_ats_slugs_from_text_harvests_unique_boards(self):
+        """
+        Verify passive ATS link harvesting extracts unique (platform, slug) pairs from JD text.
+        """
+        jd_text = """
+        Apply directly on Greenhouse: https://boards.greenhouse.io/stripe/jobs/12345
+        or check our Ashby board at https://jobs.ashbyhq.com/ramp/abc-123 and
+        https://boards.greenhouse.io/stripe/jobs/67890 or https://ats.rippling.com/modal/jobs/uuid-1.
+        """
+        extracted = extract_ats_slugs_from_text(jd_text)
+        self.assertEqual(
+            set(extracted),
+            {
+                ("greenhouse", "stripe"),
+                ("ashby", "ramp"),
+                ("rippling", "modal"),
+            },
+        )
+
+    def test_default_keywords_and_city_split_config(self):
+        """
+        Verify curated DEFAULT_KEYWORDS has around 60 entries and city splits cover top broad India roles.
+        """
+        self.assertGreaterEqual(len(DEFAULT_KEYWORDS), 55)
+        self.assertLessEqual(len(DEFAULT_KEYWORDS), 65)
+        self.assertIn("software engineer", CITY_SPLIT_INDIA_KEYWORDS)
+        self.assertIn("Bengaluru", INDIA_HUB_CITIES)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/handlers"
@@ -399,6 +400,32 @@ func TestPrepareNormalizedIngestJobsDeduplicatesAndExtractsSalary(t *testing.T) 
 	}
 	if job.TagsText != "engineering go postgresql" {
 		t.Errorf("expected TagsText 'engineering go postgresql', got %q", job.TagsText)
+	}
+}
+
+func TestBuildUnmappedCompanyProbeQueryRotatesProbedTimestamp(t *testing.T) {
+	query := handlers.BuildUnmappedCompanyProbeQuery()
+	requiredFragments := []string{
+		"ats_probed_at ASC NULLS FIRST",
+		"UPDATE companies",
+		"SET ats_probed_at = CURRENT_TIMESTAMP",
+		"company_ats_boards",
+		"RETURNING",
+	}
+	for _, fragment := range requiredFragments {
+		if !strings.Contains(query, fragment) {
+			t.Errorf("expected probe query to contain %q, got:\n%s", fragment, query)
+		}
+	}
+}
+
+func TestBuildStaleRunCancelQueryUsesSevenHourTimeout(t *testing.T) {
+	query := handlers.BuildStaleRunCancelQuery()
+	if !strings.Contains(query, "INTERVAL '7 hours'") {
+		t.Errorf("expected 7-hour timeout interval, got:\n%s", query)
+	}
+	if !strings.Contains(query, "7-hour timeout") {
+		t.Errorf("expected 7-hour error message, got:\n%s", query)
 	}
 }
 

@@ -195,7 +195,7 @@ class TestExtractAtsSlug(unittest.TestCase):
         """Verify Workday company subdomain yields correct platform and slug."""
         platform, slug = extract_ats_slug("https://netflix.wd5.myworkdaysite.com/en-US/recruiting/netflix/job")
         self.assertEqual(platform, "workday")
-        self.assertEqual(slug, "netflix")
+        self.assertEqual(slug, "netflix.wd5.myworkdaysite")
 
     def test_unrecognised_url_returns_none(self):
         """Verify that unrecognised job board URLs return None."""

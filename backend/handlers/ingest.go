@@ -58,20 +58,29 @@ type FinishRequest struct {
 	SourcesHit   json.RawMessage `json:"sources_hit"`
 }
 
-// StartRun registers a new scraper run in the telemetry tracking tables.
-// Any existing runs that have been in 'running' status for longer than 4 hours
-// are automatically cancelled before the new run is created.
-func (h *IngestHandler) StartRun(c *gin.Context) {
-	ctx := context.Background()
-
-	staleRunCancelQuery := `
+/*
+BuildStaleRunCancelQuery returns the SQL statement that auto-cancels stale scraper runs
+that have remained in 'running' state for longer than 7 hours.
+*/
+func BuildStaleRunCancelQuery() string {
+	return `
 		UPDATE scraper_runs
 		SET status = 'cancelled',
 		    finished_at = CURRENT_TIMESTAMP,
-		    error_message = 'Auto-cancelled: run exceeded 4-hour timeout without receiving a finish signal'
+		    error_message = 'Auto-cancelled: run exceeded 7-hour timeout without receiving a finish signal'
 		WHERE status = 'running'
-		  AND started_at < CURRENT_TIMESTAMP - INTERVAL '4 hours';
+		  AND started_at < CURRENT_TIMESTAMP - INTERVAL '7 hours';
 	`
+}
+
+/*
+StartRun registers a new scraper run in the telemetry tracking tables after auto-cancelling
+any existing runs that have been in 'running' status for longer than 7 hours.
+*/
+func (h *IngestHandler) StartRun(c *gin.Context) {
+	ctx := context.Background()
+
+	staleRunCancelQuery := BuildStaleRunCancelQuery()
 	if _, cancelErr := h.DB.Exec(ctx, staleRunCancelQuery); cancelErr != nil {
 		log.Printf("StartRun: failed to auto-cancel stale runs: %v", cancelErr)
 	}
@@ -886,7 +895,36 @@ type CompanyProbeTarget struct {
 	Domain string `json:"domain,omitempty"`
 }
 
-// GetAllCompanyNames retrieves distinct unmapped companies from the database for career page probing.
+/*
+BuildUnmappedCompanyProbeQuery constructs an atomic SQL statement that selects the next batch
+of unmapped companies (prioritizing unprobed companies, verified domains, and companies with existing jobs)
+and stamps ats_probed_at so subsequent runs rotate across the full company catalog.
+*/
+func BuildUnmappedCompanyProbeQuery() string {
+	return `
+		WITH selected AS (
+			SELECT c.id, c.name, COALESCE(c.domain, '') AS domain
+			FROM companies c
+			WHERE c.name != ''
+			  AND NOT EXISTS (
+			      SELECT 1 FROM company_ats_boards b
+			      WHERE b.company_id = c.id OR LOWER(b.slug) = LOWER(c.name)
+			  )
+			ORDER BY c.ats_probed_at ASC NULLS FIRST,
+			         (c.domain IS NOT NULL AND c.domain != '') DESC,
+			         EXISTS (SELECT 1 FROM jobs j WHERE j.company_id = c.id) DESC,
+			         c.name
+			LIMIT $1
+		)
+		UPDATE companies AS target
+		SET ats_probed_at = CURRENT_TIMESTAMP
+		FROM selected
+		WHERE target.id = selected.id
+		RETURNING selected.name, selected.domain;
+	`
+}
+
+// GetAllCompanyNames retrieves and claims the next rotation batch of unmapped companies for career page probing.
 func (handler *IngestHandler) GetAllCompanyNames(contextInstance *gin.Context) {
 	limitString := contextInstance.DefaultQuery("limit", "500")
 	queryLimit := 500
@@ -894,17 +932,7 @@ func (handler *IngestHandler) GetAllCompanyNames(contextInstance *gin.Context) {
 		queryLimit = parsedLimit
 	}
 
-	queryStatement := `
-		SELECT c.name, COALESCE(c.domain, '')
-		FROM companies c
-		WHERE c.name != ''
-		  AND NOT EXISTS (
-		      SELECT 1 FROM company_ats_boards b
-		      WHERE b.company_id = c.id OR LOWER(b.slug) = LOWER(c.name)
-		  )
-		ORDER BY (c.domain IS NOT NULL AND c.domain != '') DESC, c.name
-		LIMIT $1;
-	`
+	queryStatement := BuildUnmappedCompanyProbeQuery()
 	rows, queryError := handler.DB.Query(contextInstance.Request.Context(), queryStatement, queryLimit)
 	if queryError != nil {
 		contextInstance.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to query companies"})
