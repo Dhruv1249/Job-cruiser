@@ -488,6 +488,12 @@ function setupMessageListeners(): void {
         );
       }
 
+      case 'CHECK_BACKEND_HEALTH': {
+        return await storageService.checkBackendHealth(
+          extensionMessage.payload.backendUrl
+        );
+      }
+
       default:
         return undefined;
     }

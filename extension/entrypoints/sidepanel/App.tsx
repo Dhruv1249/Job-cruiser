@@ -1,7 +1,7 @@
 import { JSX, render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import browser from 'webextension-polyfill';
-import { MatchedPageJobSummary } from '../../lib/page-autofill';
+import { MatchedPageJobSummary, selectVisibleTailoredDocs } from '../../lib/page-autofill';
 import {
   DEFAULT_CONFIGURATION,
   DEFAULT_PROFILE,
@@ -239,18 +239,30 @@ export function App(): JSX.Element {
 
       if (syncResult && syncResult.success) {
         await loadInitialData();
-        setConfiguration((prev) => ({ ...prev, isSessionExpired: false }));
+        setConfiguration((prev) => ({
+          ...prev,
+          isSessionExpired: false,
+          lastSyncError: '',
+        }));
         displayNotification('Synchronized with Job Cruiser', 'success');
       } else {
         const failureReason = syncResult?.error ?? 'Synchronization failed';
-        if (failureReason.includes('401')) {
-          setConfiguration((prev) => ({ ...prev, isSessionExpired: true }));
-        }
+        setConfiguration((prev) => ({
+          ...prev,
+          lastSyncError: failureReason,
+          isSessionExpired: failureReason.includes('401')
+            ? true
+            : prev.isSessionExpired,
+        }));
         displayNotification(failureReason, 'error');
       }
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : 'Network error during synchronization';
+      setConfiguration((prev) => ({
+        ...prev,
+        lastSyncError: errorMessage,
+      }));
       displayNotification(errorMessage, 'error');
     } finally {
       setIsSyncing(false);
@@ -400,10 +412,15 @@ export function App(): JSX.Element {
   };
 
   const isExpired = Boolean(configuration.isSessionExpired);
-  const isActuallyConnected =
+  const hasConnectedCredentials =
+    configuration.mode === 'connected' && Boolean(configuration.apiSecret?.trim());
+  const hasConnectionError =
+    !isExpired &&
     configuration.mode === 'connected' &&
-    Boolean(configuration.apiSecret?.trim()) &&
-    !isExpired;
+    (Boolean(configuration.lastSyncError?.trim()) ||
+      !resolveBackendUrl(configuration.backendUrl));
+  const isActuallyConnected =
+    hasConnectedCredentials && !isExpired && !hasConnectionError;
 
   return (
     <div style={containerStyle}>
@@ -418,7 +435,7 @@ export function App(): JSX.Element {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {isActuallyConnected && (
+            {hasConnectedCredentials && !isExpired && (
               <button
                 type="button"
                 onClick={handleSyncFromBackend}
@@ -437,27 +454,47 @@ export function App(): JSX.Element {
                   ? '#10B98115'
                   : isExpired
                     ? '#FEF2F2'
-                    : '#F2F4F6',
+                    : hasConnectionError
+                      ? '#FFFBEB'
+                      : '#F2F4F6',
                 color: isActuallyConnected
                   ? '#059669'
                   : isExpired
                     ? '#DC2626'
-                    : '#515F74',
+                    : hasConnectionError
+                      ? '#B45309'
+                      : '#515F74',
                 borderColor: isActuallyConnected
                   ? '#10B98140'
                   : isExpired
                     ? '#FCA5A5'
-                    : '#C6C6CD',
-                cursor: isExpired ? 'pointer' : 'default',
+                    : hasConnectionError
+                      ? '#FCD34D'
+                      : '#C6C6CD',
+                cursor: isExpired || hasConnectionError ? 'pointer' : 'default',
               }}
-              onClick={isExpired ? handleOpenGoogleWebAuth : undefined}
-              title={isExpired ? 'Session expired. Click to re-connect' : undefined}
+              onClick={
+                isExpired
+                  ? handleOpenGoogleWebAuth
+                  : hasConnectionError
+                    ? () => setActiveTab('settings')
+                    : undefined
+              }
+              title={
+                isExpired
+                  ? 'Session expired. Click to re-connect'
+                  : hasConnectionError
+                    ? configuration.lastSyncError || 'Backend unreachable. Click to check Settings'
+                    : undefined
+              }
             >
               {isActuallyConnected
                 ? 'Connected'
                 : isExpired
                   ? 'Expired — Re-connect'
-                  : 'Local'}
+                  : hasConnectionError
+                    ? 'Unreachable'
+                    : 'Local'}
             </span>
           </div>
         </div>
@@ -918,8 +955,21 @@ function VaultEditor({
   const [matchedPageJob, setMatchedPageJob] = useState<MatchedPageJobSummary | null>(null);
   const [tailoredResumes, setTailoredResumes] = useState<Array<Record<string, unknown>>>([]);
   const [tailoredCoverLetters, setTailoredCoverLetters] = useState<Array<Record<string, unknown>>>([]);
+  const [tailoredDocSearch, setTailoredDocSearch] = useState<string>('');
   const [isLoadingJobContext, setIsLoadingJobContext] = useState<boolean>(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
+
+  const visibleTailoredDocs = selectVisibleTailoredDocs(
+    tailoredResumes,
+    tailoredCoverLetters,
+    {
+      query: tailoredDocSearch,
+      matchedJobId: matchedPageJob?.jobId,
+      defaultLimit: 2,
+      searchLimit: 8,
+    },
+  );
+  const totalTailoredDocCount = tailoredResumes.length + tailoredCoverLetters.length;
 
   const loadActiveTabJobContext = useCallback(async () => {
     if (!isConnected) {
@@ -1757,60 +1807,103 @@ function VaultEditor({
           )}
           {(tailoredResumes.length > 0 || tailoredCoverLetters.length > 0) && (
             <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              {tailoredResumes.slice(0, 2).map((doc) => {
-                const docId = String(doc.id ?? '');
-                const label = String(doc.label ?? 'Resume');
-                return (
-                  <div key={docId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#191C1E', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                      CV: {label}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={busyDocId === docId}
-                      onClick={() => void handleDocumentAction('resume', doc, 'attach')}
-                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
-                    >
-                      Attach
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyDocId === docId}
-                      onClick={() => void handleDocumentAction('resume', doc, 'download')}
-                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
-                    >
-                      PDF
-                    </button>
-                  </div>
-                );
-              })}
-              {tailoredCoverLetters.slice(0, 1).map((doc) => {
-                const docId = String(doc.id ?? '');
-                const label = String(doc.label ?? 'Cover Letter');
-                return (
-                  <div key={docId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#191C1E', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                      CL: {label}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={busyDocId === docId}
-                      onClick={() => void handleDocumentAction('cover_letter', doc, 'attach')}
-                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
-                    >
-                      Attach
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyDocId === docId}
-                      onClick={() => void handleDocumentAction('cover_letter', doc, 'download')}
-                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
-                    >
-                      PDF
-                    </button>
-                  </div>
-                );
-              })}
+              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={tailoredDocSearch}
+                  onInput={(e) => setTailoredDocSearch((e.target as HTMLInputElement).value)}
+                  placeholder={`Search ${totalTailoredDocCount} tailored CV / CL...`}
+                  aria-label="Search tailored documents"
+                  style={{
+                    ...textInputStyle,
+                    padding: '5px 24px 5px 8px',
+                    fontSize: '11px',
+                  }}
+                />
+                {tailoredDocSearch.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTailoredDocSearch('')}
+                    aria-label="Clear tailored document search"
+                    style={{
+                      position: 'absolute',
+                      right: '6px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#64748B',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                      lineHeight: 1,
+                      padding: '2px',
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              {visibleTailoredDocs.length === 0 ? (
+                <div style={{ fontSize: '11px', color: '#64748B', padding: '2px 0' }}>
+                  No tailored documents match "{tailoredDocSearch.trim()}".
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    maxHeight: tailoredDocSearch.trim() ? '160px' : 'none',
+                    overflowY: tailoredDocSearch.trim() ? 'auto' : 'visible',
+                  }}
+                >
+                  {visibleTailoredDocs.map((doc) => {
+                    const prefix = doc.kind === 'resume' ? 'CV' : 'CL';
+                    return (
+                      <div
+                        key={`${doc.kind}_${doc.id}`}
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}
+                      >
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            color: '#191C1E',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            flex: 1,
+                          }}
+                          title={`${prefix}: ${doc.label}`}
+                        >
+                          {prefix}: {doc.label}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyDocId === doc.id}
+                          onClick={() => void handleDocumentAction(doc.kind, doc.raw, 'attach')}
+                          style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
+                        >
+                          Attach
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyDocId === doc.id}
+                          onClick={() => void handleDocumentAction(doc.kind, doc.raw, 'download')}
+                          style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
+                        >
+                          PDF
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!tailoredDocSearch.trim() && totalTailoredDocCount > visibleTailoredDocs.length && (
+                <div style={{ fontSize: '10.5px', color: '#64748B' }}>
+                  Showing {visibleTailoredDocs.length} most recent of {totalTailoredDocCount} — search above to find older docs.
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2398,14 +2491,20 @@ function ConnectionSettings({
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [isCheckingHealth, setIsCheckingHealth] = useState<boolean>(false);
   const [showManualToken, setShowManualToken] = useState<boolean>(false);
   const [showSecretText, setShowSecretText] = useState<boolean>(false);
 
   const isSessionExpired = Boolean(configuration.isSessionExpired);
-  const isActuallyConnected =
+  const hasToken =
+    configuration.mode === 'connected' && Boolean(configuration.apiSecret?.trim());
+  const lastSyncError = configuration.lastSyncError?.trim() ?? '';
+  const hasConnectionError =
+    !isSessionExpired &&
     configuration.mode === 'connected' &&
-    Boolean(configuration.apiSecret?.trim()) &&
-    !isSessionExpired;
+    (Boolean(lastSyncError) || !resolveBackendUrl(configuration.backendUrl));
+  const isActuallyConnected =
+    hasToken && !isSessionExpired && !hasConnectionError;
 
   let displayHostname = '';
   try {
@@ -2429,7 +2528,54 @@ function ConnectionSettings({
     onConfigurationChange({
       ...configuration,
       backendUrl: value,
+      lastSyncError: '',
     });
+  };
+
+  const handleCheckAndSyncBackend = async () => {
+    const targetUrl =
+      configuration.backendUrl.trim() || configuration.webPortalUrl?.trim() || '';
+    if (!targetUrl) {
+      onNotification('Enter a Backend API URL or Web Portal URL first', 'error');
+      return;
+    }
+
+    setIsCheckingHealth(true);
+    try {
+      const healthRes = (await browser.runtime.sendMessage({
+        action: 'CHECK_BACKEND_HEALTH',
+        payload: { backendUrl: targetUrl },
+      })) as { ok?: boolean; error?: string } | undefined;
+
+      if (!healthRes?.ok) {
+        const errMsg = healthRes?.error || 'Backend health check failed';
+        onConfigurationChange({
+          ...configuration,
+          lastSyncError: errMsg,
+        });
+        onNotification(`Backend unreachable: ${errMsg}`, 'error');
+        return;
+      }
+
+      if (hasToken) {
+        await onSyncFromBackend();
+      } else {
+        onConfigurationChange({
+          ...configuration,
+          lastSyncError: '',
+        });
+        onNotification('Backend reachable! Sign in below to sync.', 'success');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Health check failed';
+      onConfigurationChange({
+        ...configuration,
+        lastSyncError: msg,
+      });
+      onNotification(`Backend unreachable: ${msg}`, 'error');
+    } finally {
+      setIsCheckingHealth(false);
+    }
   };
 
   const handleApiSecretChange = (value: string) => {
@@ -2539,27 +2685,62 @@ function ConnectionSettings({
                 ? '#10B98115'
                 : isSessionExpired
                   ? '#FEF2F2'
-                  : '#F2F4F6',
+                  : hasConnectionError
+                    ? '#FFFBEB'
+                    : '#F2F4F6',
               color: isActuallyConnected
                 ? '#059669'
                 : isSessionExpired
                   ? '#DC2626'
-                  : '#515F74',
+                  : hasConnectionError
+                    ? '#B45309'
+                    : '#515F74',
               borderColor: isActuallyConnected
                 ? '#10B98140'
                 : isSessionExpired
                   ? '#FCA5A5'
-                  : '#C6C6CD',
+                  : hasConnectionError
+                    ? '#FCD34D'
+                    : '#C6C6CD',
             }}
           >
             {isActuallyConnected
               ? `Connected${displayHostname ? ` to ${displayHostname}` : ''}`
               : isSessionExpired
                 ? 'Session Expired (Re-login required)'
-                : 'Local Vault (Not Connected)'}
+                : hasConnectionError
+                  ? `Unreachable${displayHostname ? ` (${displayHostname})` : ''}`
+                  : 'Local Vault (Not Connected)'}
           </span>
         </div>
       </div>
+
+      {hasConnectionError && (
+        <div
+          style={{
+            ...cardContainerStyle,
+            backgroundColor: '#FFFBEB',
+            borderColor: '#FCD34D',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <div style={{ fontWeight: 700, fontSize: '13px', color: '#B45309' }}>
+              Backend Connection Failed
+            </div>
+            <button
+              type="button"
+              onClick={handleCheckAndSyncBackend}
+              disabled={isCheckingHealth || isSyncing}
+              style={secondaryButtonStyle}
+            >
+              {isCheckingHealth ? 'Checking...' : 'Test & Sync'}
+            </button>
+          </div>
+          <p style={{ ...helpTextStyle, color: '#92400E', marginTop: '4px' }}>
+            {lastSyncError || 'Verify your Backend API URL below (expected https://job-cruiser-backend.duckdns.org).'}
+          </p>
+        </div>
+      )}
 
       {isSessionExpired && (
         <div
@@ -2605,22 +2786,33 @@ function ConnectionSettings({
 
         <div style={{ marginTop: '4px' }}>
           <label style={fieldLabelStyle}>Job Cruiser Backend API URL (Optional)</label>
-          <input
-            type="text"
-            value={configuration.backendUrl}
-            onInput={(e) =>
-              handleBackendUrlChange((e.target as HTMLInputElement).value)
-            }
-            placeholder=""
-            style={textInputStyle}
-          />
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input
+              type="text"
+              value={configuration.backendUrl}
+              onInput={(e) =>
+                handleBackendUrlChange((e.target as HTMLInputElement).value)
+              }
+              placeholder="https://job-cruiser-backend.duckdns.org"
+              style={{ ...textInputStyle, flex: 1 }}
+            />
+            <button
+              type="button"
+              onClick={handleCheckAndSyncBackend}
+              disabled={isCheckingHealth || isSyncing}
+              style={secondaryButtonStyle}
+              title="Verify /api/health reachability"
+            >
+              {isCheckingHealth ? '...' : 'Test'}
+            </button>
+          </div>
           <p style={helpTextStyle}>
             Direct API endpoint. Only needed if your backend API is hosted on a different domain or port from your web portal.
           </p>
         </div>
       </div>
 
-      {isActuallyConnected ? (
+      {hasToken && !isSessionExpired ? (
         <div style={cardContainerStyle}>
           <div
             style={{
@@ -2634,10 +2826,10 @@ function ConnectionSettings({
                 style={{
                   fontWeight: 700,
                   fontSize: '13px',
-                  color: '#191C1E',
+                  color: hasConnectionError ? '#B45309' : '#191C1E',
                 }}
               >
-                Cloud Sync Active
+                {hasConnectionError ? 'Cloud Sync Unreachable' : 'Cloud Sync Active'}
               </div>
               <div style={helpTextStyle}>
                 Token: ••••••••{configuration.apiSecret.slice(-6)}

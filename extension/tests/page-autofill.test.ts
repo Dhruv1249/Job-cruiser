@@ -7,6 +7,7 @@ import {
   fillPageFields,
   matchJobForPage,
   resolveProfileValueForField,
+  selectVisibleTailoredDocs,
 } from '../lib/page-autofill';
 import { QuickFillProfile } from '../lib/types';
 
@@ -160,5 +161,67 @@ describe('page-autofill', () => {
     expect(matched?.applicationId).toBe('app-1');
     expect(matched?.status).toBe('applied');
     expect(matched?.matchScore).toBe(94);
+  });
+
+  it('shows only 2 recent tailored docs by default and searches across all docs when query is entered', () => {
+    const resumes = [
+      {
+        id: 'cv-1',
+        job_id: 'j-1',
+        label: 'twilio — Software Engineer Intern (2026-09-21)',
+        created_at: '2026-09-21T10:00:00Z',
+        status: 'ready',
+      },
+      {
+        id: 'cv-2',
+        job_id: 'j-2',
+        label: 'Vaanee AI Labs — Agentic AI Engineer (2026-09-20)',
+        created_at: '2026-09-20T10:00:00Z',
+        status: 'ready',
+      },
+      {
+        id: 'cv-3',
+        job_id: 'j-3',
+        label: 'Stripe — Platform Backend (2026-09-18)',
+        created_at: '2026-09-18T10:00:00Z',
+        status: 'ready',
+      },
+      {
+        id: 'cv-failed',
+        job_id: 'j-4',
+        label: 'Failed Draft',
+        created_at: '2026-09-22T10:00:00Z',
+        status: 'failed',
+      },
+    ];
+    const coverLetters = [
+      {
+        id: 'cl-1',
+        job_id: 'j-3',
+        label: 'Stripe — Platform Backend Cover Letter (2026-09-19)',
+        created_at: '2026-09-19T12:00:00Z',
+        status: 'ready',
+      },
+    ];
+
+    const defaultTwo = selectVisibleTailoredDocs(resumes, coverLetters, {
+      query: '',
+      defaultLimit: 2,
+    });
+    expect(defaultTwo).toHaveLength(2);
+    expect(defaultTwo.map((d) => d.id)).toEqual(['cv-1', 'cv-2']);
+
+    const searchStripe = selectVisibleTailoredDocs(resumes, coverLetters, {
+      query: 'stripe',
+      defaultLimit: 2,
+    });
+    expect(searchStripe.map((d) => d.id)).toEqual(['cl-1', 'cv-3']);
+
+    const prioritizedForStripe = selectVisibleTailoredDocs(resumes, coverLetters, {
+      query: '',
+      matchedJobId: 'j-3',
+      defaultLimit: 2,
+    });
+    expect(prioritizedForStripe.map((d) => d.id)).toEqual(['cl-1', 'cv-3']);
   });
 });

@@ -45,6 +45,29 @@ export interface MatchedPageJobSummary {
   status: string;
 }
 
+/**
+ * Normalized tailored resume or cover letter entry for sidepanel listing and search.
+ */
+export interface TailoredDocListItem {
+  id: string;
+  kind: 'resume' | 'cover_letter';
+  jobId: string;
+  label: string;
+  folderPath: string;
+  createdAtMs: number;
+  raw: Record<string, unknown>;
+}
+
+/**
+ * Options filtering and limiting tailored document entries displayed in the sidepanel.
+ */
+export interface SelectTailoredDocsOptions {
+  query?: string;
+  matchedJobId?: string;
+  defaultLimit?: number;
+  searchLimit?: number;
+}
+
 const NON_AUTOFILL_INPUT_TYPES = new Set([
   'hidden',
   'submit',
@@ -427,6 +450,84 @@ export function matchJobForPage(
   }
 
   return bestMatch?.summary ?? null;
+}
+
+/**
+ * Filters and orders tailored resumes and cover letters, showing only recent entries unless searching.
+ */
+export function selectVisibleTailoredDocs(
+  resumes: Array<Record<string, unknown>>,
+  coverLetters: Array<Record<string, unknown>>,
+  options: SelectTailoredDocsOptions = {}
+): TailoredDocListItem[] {
+  const toItem = (
+    raw: Record<string, unknown>,
+    kind: 'resume' | 'cover_letter'
+  ): TailoredDocListItem | null => {
+    const id = String(raw.id ?? '').trim();
+    if (!id) {
+      return null;
+    }
+    const status = String(raw.status ?? 'ready').trim().toLowerCase();
+    if (status === 'failed') {
+      return null;
+    }
+    const rawCreated = String(raw.created_at ?? '');
+    const parsedTime = Date.parse(rawCreated);
+    return {
+      id,
+      kind,
+      jobId: String(raw.job_id ?? '').trim(),
+      label: String(
+        raw.label ?? (kind === 'resume' ? 'Tailored Resume' : 'Tailored Cover Letter')
+      ).trim(),
+      folderPath: String(raw.overleaf_folder_path ?? '').trim(),
+      createdAtMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+      raw,
+    };
+  };
+
+  const combined: TailoredDocListItem[] = [];
+  for (const item of resumes) {
+    const parsed = toItem(item, 'resume');
+    if (parsed) {
+      combined.push(parsed);
+    }
+  }
+  for (const item of coverLetters) {
+    const parsed = toItem(item, 'cover_letter');
+    if (parsed) {
+      combined.push(parsed);
+    }
+  }
+
+  const trimmedQuery = (options.query ?? '').trim().toLowerCase();
+  const matchedJobId = (options.matchedJobId ?? '').trim();
+
+  combined.sort((left, right) => {
+    if (!trimmedQuery && matchedJobId) {
+      const leftMatches = left.jobId === matchedJobId ? 1 : 0;
+      const rightMatches = right.jobId === matchedJobId ? 1 : 0;
+      if (rightMatches !== leftMatches) {
+        return rightMatches - leftMatches;
+      }
+    }
+    return right.createdAtMs - left.createdAtMs;
+  });
+
+  if (!trimmedQuery) {
+    const defaultLimit = options.defaultLimit ?? 2;
+    return combined.slice(0, defaultLimit);
+  }
+
+  const searchLimit = options.searchLimit ?? 8;
+  return combined
+    .filter((item) => {
+      const typeToken = item.kind === 'resume' ? 'cv resume' : 'cl cover letter';
+      const searchable = `${item.label} ${item.folderPath} ${typeToken}`.toLowerCase();
+      return searchable.includes(trimmedQuery);
+    })
+    .slice(0, searchLimit);
 }
 
 /**

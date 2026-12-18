@@ -311,6 +311,7 @@ export class StorageService {
           const updatedConfiguration: ExtensionConfig = {
             ...configuration,
             isSessionExpired: true,
+            lastSyncError: 'Unauthorized session token (401)',
           };
           await this.saveConfig(updatedConfiguration);
           return {
@@ -319,9 +320,14 @@ export class StorageService {
               'Backend request failed with status code 401: Unauthorized session token.',
           };
         }
+        const statusErr = `Backend request failed with status code ${response.status}: ${response.statusText}`;
+        await this.saveConfig({
+          ...configuration,
+          lastSyncError: statusErr,
+        });
         return {
           success: false,
-          error: `Backend request failed with status code ${response.status}: ${response.statusText}`,
+          error: statusErr,
         };
       }
 
@@ -342,6 +348,7 @@ export class StorageService {
         ...configuration,
         lastSyncedAt: Date.now(),
         isSessionExpired: false,
+        lastSyncError: '',
       };
       await this.saveConfig(updatedConfiguration);
 
@@ -351,10 +358,54 @@ export class StorageService {
     } catch (error: unknown) {
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown synchronization error occurred';
+      await this.saveConfig({
+        ...configuration,
+        lastSyncError: errorMessage,
+      });
       return {
         success: false,
         error: errorMessage,
       };
+    }
+  }
+
+  /**
+   * Verifies connectivity to the configured Job Cruiser backend health endpoint.
+   */
+  public async checkBackendHealth(
+    backendUrl: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const sanitizedBaseUrl = resolveBackendUrl(backendUrl);
+    if (!sanitizedBaseUrl) {
+      return { ok: false, error: 'Backend URL is empty' };
+    }
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+      ? setTimeout(() => controller.abort(), 5000)
+      : null;
+
+    try {
+      const response = await fetch(`${sanitizedBaseUrl}/api/health`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller?.signal,
+      });
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: `Health check returned HTTP ${response.status}`,
+        };
+      }
+      return { ok: true };
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Backend unreachable';
+      return { ok: false, error: message };
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
     }
   }
 
@@ -594,28 +645,12 @@ export class StorageService {
 
       const allResumes = resumesJson.data ?? [];
       const allCovers = coversJson.data ?? [];
-      const targetJobId = matchedJob?.jobId ?? '';
-
-      const prioritizedResumes = targetJobId
-        ? allResumes.filter((item) => String(item.job_id ?? '') === targetJobId)
-        : [];
-      const defaultResumes = allResumes.filter((item) => Boolean(item.is_default));
-      const resumesToReturn =
-        prioritizedResumes.length > 0
-          ? prioritizedResumes
-          : defaultResumes.length > 0
-            ? defaultResumes
-            : allResumes.slice(0, 3);
-
-      const coversToReturn = targetJobId
-        ? allCovers.filter((item) => String(item.job_id ?? '') === targetJobId)
-        : allCovers.slice(0, 2);
 
       return {
         success: true,
         matchedJob,
-        resumes: resumesToReturn,
-        coverLetters: coversToReturn,
+        resumes: allResumes,
+        coverLetters: allCovers,
       };
     } catch (error: unknown) {
       return {

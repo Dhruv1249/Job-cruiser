@@ -71,6 +71,7 @@ export interface ExtensionConfig {
   isEnabled?: boolean;
   autoShowOverlay?: boolean;
   isSessionExpired?: boolean;
+  lastSyncError?: string;
 }
 
 /**
@@ -156,6 +157,10 @@ export type ExtensionMessage =
         fileName: string;
         base64Data: string;
       };
+    }
+  | {
+      action: 'CHECK_BACKEND_HEALTH';
+      payload: { backendUrl: string };
     };
 
 /**

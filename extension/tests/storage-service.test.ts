@@ -764,5 +764,71 @@ describe('StorageService', () => {
       const locallyStored = await service.getProfile();
       expect(locallyStored.fullName).toBe('Ada Lovelace');
     });
+
+    it('records lastSyncError when syncFromBackend cannot reach backend and clears it on success', async () => {
+      await service.saveConfig({
+        mode: 'connected',
+        backendUrl: 'https://wrong-host.example',
+        apiSecret: 'valid-jwt-token',
+        skillsDefaultMode: 'cycle_one_by_one',
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockRejectedValue(new TypeError('Failed to fetch')),
+      );
+
+      const failResult = await service.syncFromBackend();
+      expect(failResult.success).toBe(false);
+
+      const failedConfig = await service.getConfig();
+      expect(failedConfig.lastSyncError).toContain('Failed to fetch');
+      expect(failedConfig.isSessionExpired).not.toBe(true);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            full_name: 'Ada Lovelace',
+            email: 'ada@computing.org',
+          }),
+        }),
+      );
+
+      const okResult = await service.syncFromBackend();
+      expect(okResult.success).toBe(true);
+
+      const recoveredConfig = await service.getConfig();
+      expect(recoveredConfig.lastSyncError).toBe('');
+      expect(typeof recoveredConfig.lastSyncedAt).toBe('number');
+    });
+
+    it('validates backend health endpoint cleanly via checkBackendHealth', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'ok' }),
+        }),
+      );
+
+      const okHealth = await service.checkBackendHealth(
+        'https://job-cruiser-backend.duckdns.org/api',
+      );
+      expect(okHealth.ok).toBe(true);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockRejectedValue(new Error('ERR_NAME_NOT_RESOLVED')),
+      );
+      const badHealth = await service.checkBackendHealth(
+        'https://jobcruiser-backend.duckdns.org/api',
+      );
+      expect(badHealth.ok).toBe(false);
+      expect(badHealth.error).toContain('ERR_NAME_NOT_RESOLVED');
+    });
   });
 });
