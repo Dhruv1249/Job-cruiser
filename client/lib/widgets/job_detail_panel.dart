@@ -1483,14 +1483,18 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
               const Divider(height: 24, color: AppColors.outlineVariant),
           ],
           if (_isLoadingFullDescription && !hasRawDesc) ...[
-            const LinearProgressIndicator(minHeight: 2),
-            const SizedBox(height: 10),
-            const Text(
-              'Loading full job description...',
-              style: TextStyle(
-                fontSize: 13,
-                color: AppColors.onSurfaceVariant,
-              ),
+            const Row(
+              children: [
+                Icon(Icons.hourglass_empty_rounded, size: 15, color: AppColors.onSurfaceVariant),
+                SizedBox(width: 8),
+                Text(
+                  'Loading full job description...',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ),
           ] else if (hasRawDesc) ...[
             if (hasSummary) const SizedBox(height: 6),
