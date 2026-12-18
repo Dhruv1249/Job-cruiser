@@ -241,7 +241,10 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
       const Duration(seconds: 10),
       (_) => _loadUnreadNotificationsCount(),
     );
-    FCMService.instance.onNotificationTap = _handleNotificationJobTap;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      FCMService.instance.onNotificationTap = _handleNotificationJobTap;
+    });
   }
 
   @override
@@ -263,6 +266,7 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
   void _handleNotificationJobTap(String payload) async {
     if (payload.startsWith('tailor:')) {
       final jobId = payload.substring('tailor:'.length);
+      if (!mounted) return;
       Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => TailoredDocumentsScreen(initialJobId: jobId),
@@ -271,7 +275,17 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
       return;
     }
     final job = await _apiService.fetchJobById(payload);
-    if (!mounted || job == null) return;
+    if (!mounted) return;
+    if (job == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open notification job details (job may have expired).'),
+          duration: Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     _openJobDetails(job);
   }
 

@@ -20,6 +20,25 @@ void main() {
       expect(tappedPayload, isNull);
       service.onNotificationTap = null;
     });
+
+    test('queues cold-start notification payload before listener attaches and replays once registered', () async {
+      final service = FCMService.instance;
+      service.onNotificationTap = null;
+
+      service.handleNotificationData({'job_id': 'job-cold-123'});
+
+      final received = <String>[];
+      service.onNotificationTap = received.add;
+      expect(received, equals(['job-cold-123']));
+
+      service.handleNotificationData({'job_id': 'job-cold-123'});
+      expect(received, equals(['job-cold-123']));
+
+      service.handleNotificationData({'job_id': 'job-tailor-456', 'type': 'tailor_complete'});
+      expect(received, equals(['job-cold-123', 'tailor:job-tailor-456']));
+
+      service.onNotificationTap = null;
+    });
   });
 
   group('NotificationsSheet widget tests', () {

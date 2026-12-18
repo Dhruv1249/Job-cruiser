@@ -37,9 +37,62 @@ class FCMService {
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
 
+  void Function(String jobId)? _onNotificationTap;
+  String? _pendingTapPayload;
+  String? _lastDispatchedPayload;
+  DateTime? _lastDispatchedAt;
+
   /// Callback invoked when the user taps a notification while the app is
-  /// running. The [jobId] is extracted from the FCM data payload.
-  void Function(String jobId)? onNotificationTap;
+  /// running or replays any cold-start notification payload once attached.
+  void Function(String jobId)? get onNotificationTap => _onNotificationTap;
+
+  set onNotificationTap(void Function(String jobId)? handler) {
+    _onNotificationTap = handler;
+    if (handler != null && _pendingTapPayload != null) {
+      final pending = _pendingTapPayload!;
+      _pendingTapPayload = null;
+      _invokeTapHandler(handler, pending);
+    }
+  }
+
+  /// Resolves the navigation payload string from raw FCM or local notification data maps.
+  @visibleForTesting
+  String? resolveNotificationPayload(Map<String, dynamic> data) {
+    final String? rawJobId = (data['job_id'] ?? data['jobId'])?.toString().trim();
+    if (rawJobId == null || rawJobId.isEmpty) {
+      return null;
+    }
+    final String? type = data['type']?.toString().trim();
+    if (type == 'tailor_complete' || type == 'application_ready') {
+      return 'tailor:$rawJobId';
+    }
+    return rawJobId;
+  }
+
+  /// Queues or dispatches a notification payload safely even during cold-start before UI mount.
+  @visibleForTesting
+  void handleNotificationData(Map<String, dynamic> data) {
+    final payload = resolveNotificationPayload(data);
+    if (payload == null) return;
+    final handler = _onNotificationTap;
+    if (handler == null) {
+      _pendingTapPayload = payload;
+      return;
+    }
+    _invokeTapHandler(handler, payload);
+  }
+
+  void _invokeTapHandler(void Function(String jobId) handler, String payload) {
+    final now = DateTime.now();
+    if (_lastDispatchedPayload == payload &&
+        _lastDispatchedAt != null &&
+        now.difference(_lastDispatchedAt!).inMilliseconds < 2000) {
+      return;
+    }
+    _lastDispatchedPayload = payload;
+    _lastDispatchedAt = now;
+    handler(payload);
+  }
 
   /// Requests notification permission from the OS, initialises the local
   /// notification channel, subscribes to foreground and tap events, and
@@ -60,6 +113,14 @@ class FCMService {
       settings: const InitializationSettings(android: androidSettings),
       onDidReceiveNotificationResponse: _onLocalNotificationTap,
     );
+
+    final NotificationAppLaunchDetails? launchDetails =
+        await _localNotifications.getNotificationAppLaunchDetails();
+    if (launchDetails != null &&
+        launchDetails.didNotificationLaunchApp &&
+        launchDetails.notificationResponse != null) {
+      _onLocalNotificationTap(launchDetails.notificationResponse!);
+    }
 
     FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
     FirebaseMessaging.onMessageOpenedApp.listen(_handleMessageTap);
@@ -111,30 +172,17 @@ class FCMService {
   }
 
   void _handleMessageTap(RemoteMessage message) {
-    final String? jobId = message.data['job_id'] as String?;
-    final String? type = message.data['type'] as String?;
-    if (jobId != null && jobId.isNotEmpty && onNotificationTap != null) {
-      if (type == 'tailor_complete' || type == 'application_ready') {
-        onNotificationTap!('tailor:$jobId');
-      } else {
-        onNotificationTap!(jobId);
-      }
-    }
+    handleNotificationData(message.data);
   }
 
   void _onLocalNotificationTap(NotificationResponse response) {
-    if (response.payload == null) return;
+    if (response.payload == null || response.payload!.trim().isEmpty) return;
     try {
-      final Map<String, dynamic> data =
-          jsonDecode(response.payload!) as Map<String, dynamic>;
-      final String? jobId = data['job_id'] as String?;
-      final String? type = data['type'] as String?;
-      if (jobId != null && jobId.isNotEmpty && onNotificationTap != null) {
-        if (type == 'tailor_complete' || type == 'application_ready') {
-          onNotificationTap!('tailor:$jobId');
-        } else {
-          onNotificationTap!(jobId);
-        }
+      final decoded = jsonDecode(response.payload!);
+      if (decoded is Map<String, dynamic>) {
+        handleNotificationData(decoded);
+      } else if (decoded is Map) {
+        handleNotificationData(Map<String, dynamic>.from(decoded));
       }
     } catch (_) {}
   }
