@@ -1,6 +1,7 @@
 import { AutocompleteOverlay } from './autocomplete-overlay';
 import { FieldClassifier } from './field-classifier';
 import { InputInjector } from './input-injector';
+import { ProfileSuggestionTrie } from './profile-trie';
 import { SkillsInjector } from './skills-injector';
 import {
   ExtensionConfig,
@@ -11,20 +12,23 @@ import {
 } from './types';
 
 /**
- * Monitors user focus events across web form fields and coordinates classification, suggestion rendering,
- * and automated autofill injection.
+ * Monitors user focus and typing events across web form fields and coordinates field classification,
+ * LSP-style Trie completion, suggestion rendering, and automated autofill injection.
  */
 export class FocusMonitor {
   private profile: QuickFillProfile;
   private configuration: ExtensionConfig;
+  private profileTrie: ProfileSuggestionTrie;
   private readonly classifier: FieldClassifier;
   private readonly overlay: AutocompleteOverlay;
   private readonly injector: InputInjector;
   private readonly skillsInjector: SkillsInjector;
   private boundFocusInHandler: ((event: FocusEvent) => void) | null = null;
+  private boundInputHandler: ((event: Event) => void) | null = null;
   private mutationObserver: MutationObserver | null = null;
   private isRunning: boolean = false;
   private isSidepanelOpen: boolean = true;
+  private isApplyingSuggestion: boolean = false;
 
   /**
    * Initializes a new instance of FocusMonitor with profile data, services, and configuration.
@@ -46,6 +50,7 @@ export class FocusMonitor {
   ) {
     this.profile = profile;
     this.configuration = config;
+    this.profileTrie = new ProfileSuggestionTrie(profile);
     this.classifier = classifier;
     this.overlay = overlay;
     this.injector = injector;
@@ -69,11 +74,15 @@ export class FocusMonitor {
     this.boundFocusInHandler = (event: Event) => {
       this.handleFocusIn(event as FocusEvent);
     };
+    this.boundInputHandler = (event: Event) => {
+      this.handleInputChange(event);
+    };
 
     document.addEventListener('focusin', this.boundFocusInHandler, true);
     document.addEventListener('focus', this.boundFocusInHandler, true);
     document.addEventListener('click', this.boundFocusInHandler, true);
     document.addEventListener('mouseup', this.boundFocusInHandler, true);
+    document.addEventListener('input', this.boundInputHandler, true);
 
     if (typeof MutationObserver !== 'undefined' && document.body) {
       this.mutationObserver = new MutationObserver(() => {});
@@ -102,6 +111,11 @@ export class FocusMonitor {
       this.boundFocusInHandler = null;
     }
 
+    if (this.boundInputHandler) {
+      document.removeEventListener('input', this.boundInputHandler, true);
+      this.boundInputHandler = null;
+    }
+
     if (this.mutationObserver) {
       this.mutationObserver.disconnect();
       this.mutationObserver = null;
@@ -117,6 +131,7 @@ export class FocusMonitor {
    */
   public updateProfile(updatedProfile: QuickFillProfile): void {
     this.profile = updatedProfile;
+    this.profileTrie = new ProfileSuggestionTrie(updatedProfile);
   }
 
   /**
@@ -149,7 +164,11 @@ export class FocusMonitor {
   }
 
   private handleFocusIn(event: FocusEvent): void {
-    if (this.configuration.isEnabled === false || !this.isSidepanelOpen) {
+    if (
+      this.isApplyingSuggestion ||
+      this.configuration.isEnabled === false ||
+      !this.isSidepanelOpen
+    ) {
       return;
     }
 
@@ -170,6 +189,64 @@ export class FocusMonitor {
     } else {
       this.overlay.hide();
     }
+  }
+
+  private handleInputChange(event: Event): void {
+    if (
+      this.isApplyingSuggestion ||
+      this.configuration.isEnabled === false ||
+      !this.isSidepanelOpen
+    ) {
+      return;
+    }
+
+    const targetElement = event.target as Element | null;
+    if (!targetElement || !this.isFormField(targetElement)) {
+      return;
+    }
+
+    const classification = this.classifier.classify(targetElement);
+    const typedText = this.readElementTextValue(targetElement);
+
+    if (!typedText.trim()) {
+      let defaultSuggestions = this.buildSuggestionsForClassification(classification);
+      if (defaultSuggestions.length === 0) {
+        defaultSuggestions = this.buildFallbackSuggestions(targetElement);
+      }
+      if (defaultSuggestions.length > 0) {
+        this.overlay.show(targetElement, defaultSuggestions);
+      } else {
+        this.overlay.hide();
+      }
+      return;
+    }
+
+    const trieMatches = this.profileTrie.search(typedText, {
+      preferredFieldType: classification.fieldType,
+      inputKind: classification.inputKind,
+      limit: 8,
+    });
+
+    if (trieMatches.length > 0) {
+      this.overlay.show(targetElement, trieMatches);
+    } else {
+      this.overlay.hide();
+    }
+  }
+
+  private readElementTextValue(element: HTMLElement): string {
+    if (
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLTextAreaElement ||
+      element.tagName.toLowerCase() === 'input' ||
+      element.tagName.toLowerCase() === 'textarea'
+    ) {
+      return (element as HTMLInputElement | HTMLTextAreaElement).value ?? '';
+    }
+    if (element.isContentEditable) {
+      return element.textContent ?? '';
+    }
+    return '';
   }
 
   private isFormField(element: Element): element is HTMLElement {
@@ -739,39 +816,44 @@ export class FocusMonitor {
     suggestion: OverlaySuggestion,
     target: HTMLElement
   ): void {
-    const action = suggestion.action ?? 'fill_text';
+    this.isApplyingSuggestion = true;
+    try {
+      const action = suggestion.action ?? 'fill_text';
 
-    if (action === 'skills_cycle') {
-      void this.skillsInjector.cycleOneByOne(target, [...this.profile.skills]);
-      return;
-    }
+      if (action === 'skills_cycle') {
+        void this.skillsInjector.cycleOneByOne(target, [...this.profile.skills]);
+        return;
+      }
 
-    if (action === 'skills_dump') {
-      this.skillsInjector.dumpAll(target, [...this.profile.skills]);
-      return;
-    }
+      if (action === 'skills_dump') {
+        this.skillsInjector.dumpAll(target, [...this.profile.skills]);
+        return;
+      }
 
-    if (
-      action === 'fill_select' ||
-      target.tagName.toLowerCase() === 'select'
-    ) {
-      this.injector.injectSelectValue(
-        target as HTMLSelectElement,
-        suggestion.value
-      );
-      return;
-    }
+      if (
+        action === 'fill_select' ||
+        target.tagName.toLowerCase() === 'select'
+      ) {
+        this.injector.injectSelectValue(
+          target as HTMLSelectElement,
+          suggestion.value
+        );
+        return;
+      }
 
-    if (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement ||
-      target.tagName.toLowerCase() === 'input' ||
-      target.tagName.toLowerCase() === 'textarea'
-    ) {
-      this.injector.injectTextValue(
-        target as HTMLInputElement | HTMLTextAreaElement,
-        suggestion.value
-      );
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target.tagName.toLowerCase() === 'input' ||
+        target.tagName.toLowerCase() === 'textarea'
+      ) {
+        this.injector.injectTextValue(
+          target as HTMLInputElement | HTMLTextAreaElement,
+          suggestion.value
+        );
+      }
+    } finally {
+      this.isApplyingSuggestion = false;
     }
   }
 }

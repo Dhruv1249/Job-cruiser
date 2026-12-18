@@ -22,6 +22,7 @@ export class AutocompleteOverlay {
   private boundKeyboardHandler: ((event: KeyboardEvent) => void) | null = null;
   private boundPointerDownHandler: ((event: MouseEvent) => void) | null = null;
   private boundFocusOutHandler: ((event: FocusEvent) => void) | null = null;
+  private readonly processedKeyboardEvents: WeakSet<KeyboardEvent> = new WeakSet();
 
   /**
    * Initializes a new instance of AutocompleteOverlay.
@@ -188,6 +189,11 @@ export class AutocompleteOverlay {
     logoBadge.appendChild(document.createTextNode(' Quick Fill'));
     header.appendChild(logoBadge);
 
+    const shortcutHint = document.createElement('span');
+    shortcutHint.className = 'shortcut-hint';
+    shortcutHint.textContent = 'Tab to complete';
+    header.appendChild(shortcutHint);
+
     const suggestionsList = document.createElement('div');
     suggestionsList.className = 'suggestions-list';
     suggestionsList.setAttribute('role', 'presentation');
@@ -312,11 +318,17 @@ export class AutocompleteOverlay {
   }
 
   private handleKeyboardNavigation(event: KeyboardEvent): void {
-    if (event.defaultPrevented || !this.isVisible() || this.currentSuggestions.length === 0) {
+    if (
+      this.processedKeyboardEvents.has(event) ||
+      event.defaultPrevented ||
+      !this.isVisible() ||
+      this.currentSuggestions.length === 0
+    ) {
       return;
     }
 
     if (event.key === 'Escape') {
+      this.processedKeyboardEvents.add(event);
       event.preventDefault();
       event.stopImmediatePropagation();
       this.hide();
@@ -324,6 +336,7 @@ export class AutocompleteOverlay {
     }
 
     if (event.key === 'ArrowDown') {
+      this.processedKeyboardEvents.add(event);
       event.preventDefault();
       event.stopImmediatePropagation();
       this.highlightedIndex =
@@ -333,6 +346,7 @@ export class AutocompleteOverlay {
     }
 
     if (event.key === 'ArrowUp') {
+      this.processedKeyboardEvents.add(event);
       event.preventDefault();
       event.stopImmediatePropagation();
       this.highlightedIndex =
@@ -342,12 +356,19 @@ export class AutocompleteOverlay {
       return;
     }
 
-    if (event.key === 'Enter') {
+    if (
+      event.key === 'Tab' &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
       if (
         this.highlightedIndex >= 0 &&
         this.highlightedIndex < this.currentSuggestions.length &&
         this.currentTargetElement
       ) {
+        this.processedKeyboardEvents.add(event);
         event.preventDefault();
         event.stopImmediatePropagation();
         const selectedSuggestion = this.currentSuggestions[this.highlightedIndex];
@@ -383,9 +404,9 @@ export class AutocompleteOverlay {
       this.hide();
     };
 
-    targetElement.addEventListener('keydown', this.boundKeyboardHandler);
+    targetElement.addEventListener('keydown', this.boundKeyboardHandler, true);
     targetElement.addEventListener('focusout', this.boundFocusOutHandler);
-    window.addEventListener('keydown', this.boundKeyboardHandler);
+    window.addEventListener('keydown', this.boundKeyboardHandler, true);
     document.addEventListener('pointerdown', this.boundPointerDownHandler);
   }
 
@@ -399,10 +420,11 @@ export class AutocompleteOverlay {
       if (this.currentTargetElement) {
         this.currentTargetElement.removeEventListener(
           'keydown',
-          this.boundKeyboardHandler
+          this.boundKeyboardHandler,
+          true
         );
       }
-      window.removeEventListener('keydown', this.boundKeyboardHandler);
+      window.removeEventListener('keydown', this.boundKeyboardHandler, true);
       this.boundKeyboardHandler = null;
     }
 
@@ -467,6 +489,15 @@ export class AutocompleteOverlay {
         color: #191C1E;
         letter-spacing: 0.05em;
         text-transform: uppercase;
+      }
+      .shortcut-hint {
+        font-size: 10px;
+        font-weight: 600;
+        color: #64748B;
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 4px;
+        padding: 1px 6px;
       }
       .suggestions-list {
         max-height: 240px;

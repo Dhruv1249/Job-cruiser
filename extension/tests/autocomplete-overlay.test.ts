@@ -104,7 +104,7 @@ describe('AutocompleteOverlay', () => {
     expect(overlay.isVisible()).toBe(false);
   });
 
-  it('selects highlighted suggestion on Enter key press', () => {
+  it('selects highlighted suggestion on Tab key press and leaves Enter untouched', () => {
     const inputElement = document.createElement('input');
     document.body.appendChild(inputElement);
 
@@ -118,10 +118,35 @@ describe('AutocompleteOverlay', () => {
 
     overlay.show(inputElement, suggestions);
 
-    inputElement.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-    );
+    const enterEvent = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    inputElement.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(suggestionSelectHandler).not.toHaveBeenCalled();
+    expect(overlay.isVisible()).toBe(true);
 
+    const shiftTabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    inputElement.dispatchEvent(shiftTabEvent);
+    expect(shiftTabEvent.defaultPrevented).toBe(false);
+    expect(suggestionSelectHandler).not.toHaveBeenCalled();
+    expect(overlay.isVisible()).toBe(true);
+
+    const tabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    inputElement.dispatchEvent(tabEvent);
+
+    expect(tabEvent.defaultPrevented).toBe(true);
     expect(suggestionSelectHandler).toHaveBeenCalledTimes(1);
     expect(suggestionSelectHandler).toHaveBeenCalledWith(
       suggestions[0],
@@ -130,7 +155,7 @@ describe('AutocompleteOverlay', () => {
     expect(overlay.isVisible()).toBe(false);
   });
 
-  it('navigates through suggestions with ArrowDown and ArrowUp keys', () => {
+  it('navigates through suggestions with ArrowDown and ArrowUp keys and completes with Tab', () => {
     const inputElement = document.createElement('input');
     document.body.appendChild(inputElement);
 
@@ -154,7 +179,7 @@ describe('AutocompleteOverlay', () => {
     );
 
     inputElement.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
     );
 
     expect(suggestionSelectHandler).toHaveBeenCalledTimes(1);

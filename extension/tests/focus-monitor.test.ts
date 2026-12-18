@@ -333,4 +333,43 @@ describe('FocusMonitor', () => {
 
     focusMonitor.stop();
   });
+
+  it('shows field recommendation first on focus and switches to Trie LSP matches when typing by content or field name', () => {
+    focusMonitor.start();
+
+    const genericInput = document.createElement('input');
+    genericInput.name = 'custom_question';
+    document.body.appendChild(genericInput);
+
+    const overlayShowSpy = vi.spyOn(overlay, 'show');
+    const overlayHideSpy = vi.spyOn(overlay, 'hide');
+
+    genericInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(overlayShowSpy).toHaveBeenCalledTimes(1);
+    const initialSuggestions = overlayShowSpy.mock.calls[0]?.[1] as OverlaySuggestion[];
+    expect(initialSuggestions[0]?.value).toBe('Marie Skłodowska Curie');
+
+    genericInput.value = 'nob';
+    genericInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const nameMatchSuggestions = overlayShowSpy.mock.calls[1]?.[1] as OverlaySuggestion[];
+    expect(nameMatchSuggestions[0]?.secondaryText).toBe('Nobel Prizes');
+    expect(nameMatchSuggestions[0]?.value).toBe('Physics (1903), Chemistry (1911)');
+
+    genericInput.value = 'sorb';
+    genericInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const contentMatchSuggestions = overlayShowSpy.mock.calls[2]?.[1] as OverlaySuggestion[];
+    expect(contentMatchSuggestions[0]?.value).toBe('Sorbonne University');
+    expect(contentMatchSuggestions[0]?.secondaryText).toBe('Current Company');
+
+    genericInput.value = 'unmatchedxyz999';
+    genericInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(overlayHideSpy).toHaveBeenCalled();
+
+    genericInput.value = '';
+    genericInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const restoredSuggestions = overlayShowSpy.mock.calls[3]?.[1] as OverlaySuggestion[];
+    expect(restoredSuggestions[0]?.value).toBe('Marie Skłodowska Curie');
+
+    focusMonitor.stop();
+  });
 });
