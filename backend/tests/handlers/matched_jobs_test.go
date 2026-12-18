@@ -435,3 +435,57 @@ func TestMatchedStatsCacheSingleflightDeduplicatesConcurrentRequests(t *testing.
 		}
 	}
 }
+
+/*
+TestMatchedStatsCacheStaleWhileRevalidate verifies stale entries serve immediately and trigger a single background refresh.
+*/
+func TestMatchedStatsCacheStaleWhileRevalidate(t *testing.T) {
+	currentNow := time.Date(2026, 12, 18, 14, 0, 0, 0, time.UTC)
+	cache := handlers.NewMatchedStatsCacheWithStale(30*time.Second, 10*time.Minute)
+	cache.SetNowFunc(func() time.Time { return currentNow })
+
+	var computeCalls int32
+	refreshGate := make(chan struct{})
+
+	first, err := cache.GetOrCompute("user-swr", 30, false, func() (map[string]interface{}, error) {
+		atomic.AddInt32(&computeCalls, 1)
+		return map[string]interface{}{"total_evaluated": 100}, nil
+	})
+	if err != nil || first["total_evaluated"] != 100 {
+		t.Fatalf("expected initial 100, got (%v, %v)", first, err)
+	}
+
+	currentNow = currentNow.Add(45 * time.Second)
+	staleServed, err := cache.GetOrCompute("user-swr", 30, false, func() (map[string]interface{}, error) {
+		atomic.AddInt32(&computeCalls, 1)
+		<-refreshGate
+		return map[string]interface{}{"total_evaluated": 250}, nil
+	})
+	if err != nil || staleServed["total_evaluated"] != 100 {
+		t.Fatalf("expected stale snapshot 100 immediately while background refresh runs, got (%v, %v)", staleServed, err)
+	}
+
+	currentNow = currentNow.Add(1 * time.Second)
+	staleAgain, err := cache.GetOrCompute("user-swr", 30, false, func() (map[string]interface{}, error) {
+		atomic.AddInt32(&computeCalls, 1)
+		return map[string]interface{}{"total_evaluated": 999}, nil
+	})
+	if err != nil || staleAgain["total_evaluated"] != 100 {
+		t.Fatalf("expected singleflight stale response 100, got (%v, %v)", staleAgain, err)
+	}
+
+	close(refreshGate)
+	time.Sleep(25 * time.Millisecond)
+
+	if atomic.LoadInt32(&computeCalls) != 2 {
+		t.Fatalf("expected exact 1 initial + 1 background refresh call, got %d", computeCalls)
+	}
+
+	refreshed, err := cache.GetOrCompute("user-swr", 30, false, func() (map[string]interface{}, error) {
+		atomic.AddInt32(&computeCalls, 1)
+		return map[string]interface{}{"total_evaluated": 300}, nil
+	})
+	if err != nil || refreshed["total_evaluated"] != 250 {
+		t.Fatalf("expected warmed background payload 250, got (%v, %v)", refreshed, err)
+	}
+}

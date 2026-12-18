@@ -273,15 +273,17 @@ func (service *MatchCalibrationService) ComputeUserCalibrationSummary(ctx contex
 	}
 
 	skillRows, skillErr := service.DB.Query(ctx, `
+		WITH positive_job_ids AS (
+			SELECT job_id FROM applications WHERE user_id = $1
+			UNION
+			SELECT job_id FROM resume_versions WHERE user_id = $1
+		)
 		SELECT tag
 		FROM (
 			SELECT jsonb_array_elements_text(COALESCE(j.tags_json, '[]'::jsonb)) AS tag
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			LEFT JOIN applications a ON a.user_id = ujm.user_id AND a.job_id = ujm.job_id
-			WHERE ujm.user_id = $1
-			  AND (a.job_id IS NOT NULL OR EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = ujm.job_id))
-			  AND jsonb_typeof(j.tags_json) = 'array'
+			FROM positive_job_ids p
+			JOIN jobs j ON j.id = p.job_id
+			WHERE jsonb_typeof(j.tags_json) = 'array'
 		) expanded
 		GROUP BY tag
 		ORDER BY COUNT(*) DESC

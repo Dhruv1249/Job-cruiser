@@ -198,6 +198,7 @@ func main() {
 	retentionService := services.NewRetentionService(databasePool)
 	_ = retentionService.BackfillArchivedStatsFromHistory(context.Background())
 	retentionService.StartBackgroundRetentionScheduler(context.Background())
+	matchedJobsHandler.StartMatchedStatsRefresher(context.Background())
 	adminHandler.StartScraperStatsRefresher(context.Background())
 
 	webRouter := gin.Default()
