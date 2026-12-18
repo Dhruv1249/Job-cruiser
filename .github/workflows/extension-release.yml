@@ -49,11 +49,9 @@ jobs:
 
       - name: Resolve extension version
         id: version
-        run: |
-          RAW_VERSION=$(node -p "require('./extension/package.json').version")
-          RELEASE_TAG="extension-v${RAW_VERSION}"
-          echo "version=${RAW_VERSION}" >> $GITHUB_OUTPUT
-          echo "tag=${RELEASE_TAG}" >> $GITHUB_OUTPUT
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/calculate_next_version.py --extension
 
       - name: Build Chrome and Firefox packages
         working-directory: extension
@@ -110,4 +108,3 @@ jobs:
             --firefox-jwt-issuer "$FIREFOX_JWT_ISSUER" \
             --firefox-jwt-secret "$FIREFOX_JWT_SECRET" \
             --firefox-channel "$FIREFOX_CHANNEL"
-        continue-on-error: true

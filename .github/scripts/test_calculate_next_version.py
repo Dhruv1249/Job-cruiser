@@ -59,6 +59,28 @@ def test_filter_highest_client_release():
     assert selected_tag == "v1.3.2"
 
 
+def test_filter_highest_extension_release():
+    """Verifies extension release filtering selects highest extension-v* tag."""
+    from calculate_next_version import filter_highest_extension_release
+
+    mock_releases = [
+        {"tag_name": "extension-v0.1.3", "draft": False, "prerelease": False},
+        {"tag_name": "extension-v0.1.2", "draft": False, "prerelease": False},
+        {"tag_name": "v2.0.0", "draft": False, "prerelease": False},
+    ]
+    assert filter_highest_extension_release(mock_releases) == "extension-v0.1.3"
+
+
+def test_compute_next_extension_version():
+    """Verifies extension versions never collide with existing releases even when package.json is behind."""
+    from calculate_next_version import compute_next_extension_version
+
+    assert compute_next_extension_version("0.1.3", "extension-v0.1.3") == "0.1.4"
+    assert compute_next_extension_version("0.1.3", "extension-v0.1.5") == "0.1.6"
+    assert compute_next_extension_version("0.2.0", "extension-v0.1.3") == "0.2.0"
+    assert compute_next_extension_version("0.1.4", None) == "0.1.4"
+
+
 if __name__ == "__main__":
     test_patch_increment_within_range()
     test_patch_rollover_to_minor()
@@ -66,4 +88,6 @@ if __name__ == "__main__":
     test_major_rollover_from_max_minor_and_patch()
     test_parse_semantic_parts()
     test_filter_highest_client_release()
+    test_filter_highest_extension_release()
+    test_compute_next_extension_version()
     print("All calculate_next_version tests passed successfully!")
