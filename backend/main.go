@@ -19,7 +19,6 @@ import (
 	"github.com/Dhruv1249/Job-cruiser/backend/utils"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 )
 
@@ -133,7 +132,7 @@ func main() {
 	}
 
 	backgroundContext := context.Background()
-	databasePool, connectionError := pgxpool.New(backgroundContext, databaseURL)
+	databasePool, connectionError := db.NewPool(backgroundContext, databaseURL)
 	if connectionError != nil {
 		log.Fatalf("CRITICAL ERROR: Failed to connect to the database. Details: %v", connectionError)
 	}
@@ -183,7 +182,10 @@ func main() {
 		DB:           databasePool,
 		MatchService: hybridMatchService,
 	}
-	matchedJobsHandler := &handlers.MatchedJobsHandler{DB: databasePool}
+	currencyService := services.NewCurrencyService(databasePool, "")
+	currencyService.StartBackgroundRefresh(context.Background())
+
+	matchedJobsHandler := &handlers.MatchedJobsHandler{DB: databasePool, CurrencyService: currencyService}
 	adminHandler := &handlers.AdminHandler{DB: databasePool, MatchService: hybridMatchService}
 
 	tailorService := services.NewResumeTailorService("https://generativelanguage.googleapis.com", geminiAPIKey, nil)
@@ -196,8 +198,6 @@ func main() {
 	retentionService := services.NewRetentionService(databasePool)
 	_ = retentionService.BackfillArchivedStatsFromHistory(context.Background())
 	retentionService.StartBackgroundRetentionScheduler(context.Background())
-	currencyService := services.NewCurrencyService(databasePool, "")
-	currencyService.StartBackgroundRefresh(context.Background())
 	adminHandler.StartScraperStatsRefresher(context.Background())
 
 	webRouter := gin.Default()

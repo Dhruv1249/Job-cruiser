@@ -3,7 +3,10 @@ package handlers_test
 import (
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/handlers"
 )
@@ -351,5 +354,84 @@ func TestBuildMatchedJobsSQLOnTheFlyFXConversion(t *testing.T) {
 	}
 	if !foundConvertedUSD {
 		t.Fatalf("expected 1700000 INR/yearly at 85 INR/USD to bind 20000 USD filter threshold, args=%v", args)
+	}
+}
+
+/*
+TestMatchedStatsCacheHitExpiryAndInvalidation verifies per-user stats TTL caching and targeted invalidation.
+*/
+func TestMatchedStatsCacheHitExpiryAndInvalidation(t *testing.T) {
+	currentNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	cache := handlers.NewMatchedStatsCache(30 * time.Second)
+	cache.SetNowFunc(func() time.Time { return currentNow })
+
+	var computeCalls int32
+	compute := func() (map[string]interface{}, error) {
+		count := atomic.AddInt32(&computeCalls, 1)
+		return map[string]interface{}{"total_evaluated": int(count * 100)}, nil
+	}
+
+	first, err := cache.GetOrCompute("user-1", 30, false, compute)
+	if err != nil || first["total_evaluated"] != 100 {
+		t.Fatalf("expected first compute 100, got (%v, %v)", first, err)
+	}
+
+	currentNow = currentNow.Add(15 * time.Second)
+	second, err := cache.GetOrCompute("user-1", 30, false, compute)
+	if err != nil || second["total_evaluated"] != 100 || atomic.LoadInt32(&computeCalls) != 1 {
+		t.Fatalf("expected cache hit without recompute, got (%v, calls=%d)", second, computeCalls)
+	}
+
+	currentNow = currentNow.Add(20 * time.Second)
+	third, err := cache.GetOrCompute("user-1", 30, false, compute)
+	if err != nil || third["total_evaluated"] != 200 || atomic.LoadInt32(&computeCalls) != 2 {
+		t.Fatalf("expected cache expiry recompute 200, got (%v, calls=%d)", third, computeCalls)
+	}
+
+	cache.InvalidateUser("user-1")
+	fourth, err := cache.GetOrCompute("user-1", 30, false, compute)
+	if err != nil || fourth["total_evaluated"] != 300 || atomic.LoadInt32(&computeCalls) != 3 {
+		t.Fatalf("expected invalidated recompute 300, got (%v, calls=%d)", fourth, computeCalls)
+	}
+}
+
+/*
+TestMatchedStatsCacheSingleflightDeduplicatesConcurrentRequests verifies concurrent cold misses share a single computation.
+*/
+func TestMatchedStatsCacheSingleflightDeduplicatesConcurrentRequests(t *testing.T) {
+	cache := handlers.NewMatchedStatsCache(60 * time.Second)
+	var computeCalls int32
+	releaseGate := make(chan struct{})
+
+	var wg sync.WaitGroup
+	results := make([]int, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			payload, err := cache.GetOrCompute("user-concurrent", 30, false, func() (map[string]interface{}, error) {
+				atomic.AddInt32(&computeCalls, 1)
+				<-releaseGate
+				return map[string]interface{}{"total_evaluated": 777}, nil
+			})
+			if err != nil {
+				t.Errorf("unexpected error in worker %d: %v", idx, err)
+				return
+			}
+			results[idx] = payload["total_evaluated"].(int)
+		}(i)
+	}
+
+	time.Sleep(25 * time.Millisecond)
+	close(releaseGate)
+	wg.Wait()
+
+	if atomic.LoadInt32(&computeCalls) != 1 {
+		t.Fatalf("expected singleflight to run 1 computation, got %d", computeCalls)
+	}
+	for i, val := range results {
+		if val != 777 {
+			t.Errorf("expected worker %d result 777, got %d", i, val)
+		}
 	}
 }

@@ -10,6 +10,8 @@ class _FakeFeedbackApiService extends ApiService {
   String lastReason = '';
   List<String> lastTags = const [];
   int submitCallCount = 0;
+  int fetchJobByIdCount = 0;
+  MatchedJob? hydratedJobResult;
 
   @override
   Future<Map<String, double>> fetchCurrencyRates() async => const {};
@@ -19,6 +21,12 @@ class _FakeFeedbackApiService extends ApiService {
 
   @override
   Future<bool> markJobAsViewed(String jobId) async => true;
+
+  @override
+  Future<MatchedJob?> fetchJobById(String jobId) async {
+    fetchJobByIdCount++;
+    return hydratedJobResult;
+  }
 
   @override
   Future<bool> submitMatchFeedback(
@@ -235,6 +243,51 @@ void main() {
       expect(fakeApiService.lastReason, isEmpty);
       expect(find.text('Location / Visa'), findsNothing);
       expect(find.text('Other'), findsNothing);
+    });
+
+    testWidgets('hydrates full job description lazily when list item omits rawDescription', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final fakeApiService = _FakeFeedbackApiService();
+      const lightJob = MatchedJob(
+        jobId: 'job-lazy-1',
+        title: 'Systems Engineer',
+        company: 'CloudCore',
+        location: 'Remote',
+        isRemote: true,
+        source: 'lever',
+        url: 'https://example.com/jobs/lazy-1',
+        postedDate: '2026-12-18',
+        seniority: 'Mid-Level',
+        summary: 'Short feed summary.',
+        rawDescription: '',
+        matchScore: 88,
+        matchReasoning: 'Strong Go match.',
+        techStack: ['Go'],
+        isMatched: true,
+      );
+      fakeApiService.hydratedJobResult = lightJob.copyWith(
+        rawDescription: 'Detailed full description loaded on demand from /api/jobs/id.',
+      );
+
+      MatchedJob? hydratedCallbackJob;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: JobDetailPanel(
+              job: lightJob,
+              apiService: fakeApiService,
+              onJobHydrated: (job) => hydratedCallbackJob = job,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fakeApiService.fetchJobByIdCount, equals(1));
+      expect(hydratedCallbackJob?.rawDescription, contains('Detailed full description loaded on demand'));
+      expect(find.textContaining('Detailed full description loaded on demand'), findsOneWidget);
     });
   });
 }

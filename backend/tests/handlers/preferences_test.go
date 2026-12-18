@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/handlers"
 	"github.com/gin-gonic/gin"
@@ -896,6 +897,28 @@ func TestPreferencesRequestWithMatchingPromptAndDealbreakers(testingContext *tes
 	}
 	if normalized := handlers.NormalizeMatchingStrictness("unknown"); normalized != "balanced" {
 		testingContext.Fatalf("expected balanced fallback, got %s", normalized)
+	}
+}
+
+/*
+TestShouldTriggerBackgroundAutoSyncCooldown verifies concurrent and rapid repeated GetPreferences requests are debounced per user.
+*/
+func TestShouldTriggerBackgroundAutoSyncCooldown(testingContext *testing.T) {
+	testingContext.Setenv("PROFILE_AUTO_SYNC_COOLDOWN_SECONDS", "300")
+	handler := &handlers.PreferencesHandler{}
+	baseTime := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
+
+	if !handler.ShouldTriggerBackgroundAutoSync("user-a", baseTime) {
+		testingContext.Fatal("expected initial auto-sync trigger to be allowed")
+	}
+	if handler.ShouldTriggerBackgroundAutoSync("user-a", baseTime.Add(5*time.Second)) {
+		testingContext.Fatal("expected duplicate auto-sync within cooldown to be skipped")
+	}
+	if !handler.ShouldTriggerBackgroundAutoSync("user-b", baseTime.Add(5*time.Second)) {
+		testingContext.Fatal("expected independent user to still trigger auto-sync")
+	}
+	if !handler.ShouldTriggerBackgroundAutoSync("user-a", baseTime.Add(301*time.Second)) {
+		testingContext.Fatal("expected auto-sync trigger after cooldown expires")
 	}
 }
 

@@ -549,6 +549,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   Map<String, double> _fxRates = Map<String, double>.from(CurrencyConverter.defaultFallbackRates);
   String _displayCurrency = 'ORIGINAL';
   final Map<String, String> _perJobCurrencyOverride = {};
+  DateTime? _lastStatsFetchedAt;
+  static const Duration _statsRefreshInterval = Duration(seconds: 60);
 
   @override
   void initState() {
@@ -638,7 +640,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       });
 
       if (wasEvaluating && !isEvaluating) {
-        _loadMatchedJobs();
+        _loadMatchedJobs(refreshStats: true);
       }
     }
   }
@@ -681,10 +683,17 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         curve: Curves.easeOut,
       );
     }
-    _loadMatchedJobs();
+    _loadMatchedJobs(refreshStats: true);
   }
 
-  Future<void> _loadMatchedJobs() async {
+  bool _shouldRefreshStats(bool forceRefresh) {
+    if (forceRefresh || _matchedStats == null || _lastStatsFetchedAt == null) {
+      return true;
+    }
+    return DateTime.now().difference(_lastStatsFetchedAt!) >= _statsRefreshInterval;
+  }
+
+  Future<void> _loadMatchedJobs({bool refreshStats = false}) async {
     setState(() {
       _isLoading = true;
       _hasMore = true;
@@ -692,8 +701,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
     _loadUnreadNotificationsCount();
 
+    final bool shouldFetchStats = _shouldRefreshStats(refreshStats);
     final statusFuture = _apiService.fetchMatchStatus();
-    final statsFuture = _apiService.fetchMatchedJobsStats();
+    final Future<Map<String, dynamic>?> statsFuture = shouldFetchStats
+        ? _apiService.fetchMatchedJobsStats()
+        : Future<Map<String, dynamic>?>.value(_matchedStats);
     final jobsFuture = _apiService.fetchMatchedJobs(
       minScore: _filterState.minScore,
       maxScore: _filterState.maxScore,
@@ -732,7 +744,12 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
     setState(() {
       _matchedJobs = jobs;
-      _matchedStats = stats;
+      if (shouldFetchStats && stats != null) {
+        _matchedStats = stats;
+        _lastStatsFetchedAt = DateTime.now();
+      } else if (stats != null) {
+        _matchedStats = stats;
+      }
       _isMatchEngineRunning = status['is_evaluating'] == true;
       _pendingMatchCount = (status['pending_count'] as num?)?.toInt() ?? 0;
       _isLoading = false;
@@ -1062,6 +1079,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                                 ? _buildEmptyState()
                                 : ListView.builder(
                                     controller: _scrollController,
+                                    cacheExtent: 600,
                                     itemCount: jobs.length + (_isFetchingMore ? 1 : 0),
                                     itemBuilder: (context, index) {
                                       if (index == jobs.length) {
@@ -1074,7 +1092,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                                       }
                                       final job = jobs[index];
                                       final isSelected = _selectedJob?.jobId == job.jobId;
-                                      return _buildMatchItem(job, isSelected: isSelected);
+                                      return KeyedSubtree(
+                                        key: ValueKey<String>(job.jobId),
+                                        child: _buildMatchItem(job, isSelected: isSelected),
+                                      );
                                     },
                                   ),
                       ),
@@ -1092,6 +1113,18 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         showBackButton: false,
                         fxRates: _fxRates,
                         initialDisplayCurrency: _perJobCurrencyOverride[_selectedJob!.jobId] ?? _displayCurrency,
+                        onJobHydrated: (hydratedJob) {
+                          if (!mounted) return;
+                          setState(() {
+                            final idx = _matchedJobs.indexWhere((j) => j.jobId == hydratedJob.jobId);
+                            if (idx != -1) {
+                              _matchedJobs[idx] = hydratedJob;
+                            }
+                            if (_selectedJob?.jobId == hydratedJob.jobId) {
+                              _selectedJob = hydratedJob;
+                            }
+                          });
+                        },
                         onStatusChanged: (newStatus) {
                           setState(() {
                             final idx = _matchedJobs.indexWhere((j) => j.jobId == _selectedJob!.jobId);
@@ -1206,6 +1239,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                     ? _buildEmptyState()
                     : ListView.builder(
                         controller: _scrollController,
+                        cacheExtent: 600,
                         itemCount: jobs.length + (_isFetchingMore ? 1 : 0),
                         itemBuilder: (context, index) {
                           if (index == jobs.length) {
@@ -1217,7 +1251,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                             );
                           }
                           final job = jobs[index];
-                          return _buildMatchItem(job);
+                          return KeyedSubtree(
+                            key: ValueKey<String>(job.jobId),
+                            child: _buildMatchItem(job),
+                          );
                         },
                       ),
           ),
@@ -1430,6 +1467,36 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _copyJobDescriptionFromCard(MatchedJob job) async {
+    MatchedJob sourceJob = job;
+    if (sourceJob.rawDescription.trim().isEmpty && sourceJob.jobId.isNotEmpty) {
+      final hydrated = await _apiService.fetchJobById(sourceJob.jobId);
+      if (hydrated != null) {
+        sourceJob = hydrated;
+        if (mounted) {
+          setState(() {
+            final idx = _matchedJobs.indexWhere((j) => j.jobId == hydrated.jobId);
+            if (idx != -1) {
+              _matchedJobs[idx] = hydrated;
+            }
+            if (_selectedJob?.jobId == hydrated.jobId) {
+              _selectedJob = hydrated;
+            }
+          });
+        }
+      }
+    }
+    Clipboard.setData(ClipboardData(text: sourceJob.copyableText));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Copied "${sourceJob.company}" JD to clipboard'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Widget _buildMatchItem(MatchedJob job, {bool isSelected = false}) {
     final isHighMatch = job.matchScore >= 80;
 
@@ -1570,16 +1637,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         icon: const Icon(Icons.content_copy_outlined, size: 15, color: AppColors.outline),
                         padding: EdgeInsets.zero,
                         tooltip: 'Copy JD & Company',
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: job.copyableText));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Copied "${job.company}" JD to clipboard'),
-                              duration: const Duration(seconds: 2),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                        },
+                        onPressed: () => _copyJobDescriptionFromCard(job),
                       ),
                     ),
                     const SizedBox(width: 2),
@@ -1594,14 +1652,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                           if (action == 'details') {
                             widget.onSelectJob(job);
                           } else if (action == 'copy_jd') {
-                            Clipboard.setData(ClipboardData(text: job.copyableText));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Copied "${job.company}" JD to clipboard'),
-                                duration: const Duration(seconds: 2),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
+                            _copyJobDescriptionFromCard(job);
                           } else if (action == 'copy_link') {
                             Clipboard.setData(ClipboardData(text: job.url));
                             ScaffoldMessenger.of(context).showSnackBar(

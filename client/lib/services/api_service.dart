@@ -17,6 +17,14 @@ class ApiService {
 
   static const String _tokenKey = 'jwt_token';
   static bool _cachedIsMasterAdmin = false;
+  static Future<Map<String, dynamic>?>? _inFlightPreferencesFuture;
+  static Map<String, dynamic>? _cachedPreferences;
+  static DateTime? _cachedPreferencesAt;
+  static const Duration _preferencesCacheTtl = Duration(seconds: 30);
+  static Future<void>? _inFlightFcmRegistration;
+  static String? _lastRegisteredFcmToken;
+  static DateTime? _lastFcmRegisteredAt;
+  static const Duration _fcmRegistrationCooldown = Duration(seconds: 60);
 
   /// Returns whether the current authenticated user has master admin privileges.
   static bool get isMasterAdmin => _cachedIsMasterAdmin;
@@ -79,6 +87,15 @@ class ApiService {
   Future<void> clearToken() async {
     await _storage.delete(key: _tokenKey);
     _cachedIsMasterAdmin = false;
+    _invalidatePreferencesCache();
+    _lastRegisteredFcmToken = null;
+    _lastFcmRegisteredAt = null;
+  }
+
+  static void _invalidatePreferencesCache() {
+    _cachedPreferences = null;
+    _cachedPreferencesAt = null;
+    _inFlightPreferencesFuture = null;
   }
 
   /// Persists authentication token and triggers FCM device token registration.
@@ -91,13 +108,33 @@ class ApiService {
   /// so push notifications can reach this device.
   Future<void> registerFCMToken() async {
     if (kIsWeb) return;
-    await FCMService.instance.registerTokenWithBackend(this);
+    if (_inFlightFcmRegistration != null) {
+      await _inFlightFcmRegistration;
+      return;
+    }
+    final pending = FCMService.instance.registerTokenWithBackend(this);
+    _inFlightFcmRegistration = pending;
+    try {
+      await pending;
+    } finally {
+      if (identical(_inFlightFcmRegistration, pending)) {
+        _inFlightFcmRegistration = null;
+      }
+    }
   }
 
   /// Sends the FCM device token to the backend for the authenticated user.
   Future<void> putFCMToken(String fcmToken) async {
+    final now = DateTime.now();
+    if (_lastRegisteredFcmToken == fcmToken &&
+        _lastFcmRegisteredAt != null &&
+        now.difference(_lastFcmRegisteredAt!) < _fcmRegistrationCooldown) {
+      return;
+    }
     try {
       await _dio.put('/notifications/fcm-token', data: {'fcm_token': fcmToken});
+      _lastRegisteredFcmToken = fcmToken;
+      _lastFcmRegisteredAt = DateTime.now();
     } catch (_) {}
   }
 
@@ -290,6 +327,7 @@ class ApiService {
     bool easyApplyOnly = false,
     bool tailoredOnly = false,
     bool criteriaMetOnly = false,
+    bool includeDescription = false,
     int limit = 50,
     int offset = 0,
   }) async {
@@ -302,6 +340,7 @@ class ApiService {
         'unviewed_only': unviewedOnly,
         'remote_only': remoteOnly,
         'sort_by': sortBy,
+        'include_description': includeDescription,
         'limit': limit,
         'offset': offset,
       };
@@ -505,23 +544,50 @@ class ApiService {
     }
   }
 
-  /// Fetches saved user preferences.
-  Future<Map<String, dynamic>?> fetchPreferences() async {
-    try {
-      final response = await _dio.get('/preferences');
-      final data = response.data;
-      if (data != null && data['data'] != null) {
-        final Map<String, dynamic> res = Map<String, dynamic>.from(data['data'] as Map);
-        res['has_preferences'] = data['has_preferences'] ?? false;
-        return res;
+  /// Fetches saved user preferences, deduplicating concurrent requests and short-term caching reads.
+  Future<Map<String, dynamic>?> fetchPreferences({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _cachedPreferences != null &&
+        _cachedPreferencesAt != null &&
+        now.difference(_cachedPreferencesAt!) < _preferencesCacheTtl) {
+      return Map<String, dynamic>.from(_cachedPreferences!);
+    }
+    if (!forceRefresh && _inFlightPreferencesFuture != null) {
+      final sharedResult = await _inFlightPreferencesFuture;
+      return sharedResult != null ? Map<String, dynamic>.from(sharedResult) : null;
+    }
+
+    Future<Map<String, dynamic>?> load() async {
+      try {
+        final response = await _dio.get('/preferences');
+        final data = response.data;
+        if (data != null && data['data'] != null) {
+          final Map<String, dynamic> res = Map<String, dynamic>.from(data['data'] as Map);
+          res['has_preferences'] = data['has_preferences'] ?? false;
+          _cachedPreferences = Map<String, dynamic>.from(res);
+          _cachedPreferencesAt = DateTime.now();
+          return res;
+        }
+        return null;
+      } on DioException catch (e) {
+        _logger.e(e.response?.data);
+        return null;
+      } catch (e) {
+        _logger.e(e);
+        return null;
       }
-      return null;
-    } on DioException catch (e) {
-      _logger.e(e.response?.data);
-      return null;
-    } catch (e) {
-      _logger.e(e);
-      return null;
+    }
+
+    final future = load();
+    _inFlightPreferencesFuture = future;
+    try {
+      final result = await future;
+      return result != null ? Map<String, dynamic>.from(result) : null;
+    } finally {
+      if (identical(_inFlightPreferencesFuture, future)) {
+        _inFlightPreferencesFuture = null;
+      }
     }
   }
 
@@ -529,6 +595,9 @@ class ApiService {
   Future<bool> savePreferences(Map<String, dynamic> preferenceData) async {
     try {
       final response = await _dio.post('/preferences', data: preferenceData);
+      if (response.statusCode == 200) {
+        _invalidatePreferencesCache();
+      }
       return response.statusCode == 200;
     } on DioException catch (e) {
       _logger.e(e.response?.data);
@@ -543,6 +612,9 @@ class ApiService {
   Future<bool> saveProfile(Map<String, dynamic> profileData) async {
     try {
       final response = await _dio.post('/user/profile', data: profileData);
+      if (response.statusCode == 200) {
+        _invalidatePreferencesCache();
+      }
       return response.statusCode == 200;
     } on DioException catch (e) {
       _logger.e(e.response?.data);

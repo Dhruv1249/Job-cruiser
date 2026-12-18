@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/services"
@@ -26,6 +28,41 @@ type PreferencesHandler struct {
 	AESKey       []byte
 	APIKey       string
 	MCPSecret    string
+	autoSyncMu   sync.Mutex
+	lastAutoSync map[string]time.Time
+}
+
+func resolveProfileAutoSyncCooldown() time.Duration {
+	rawSeconds := strings.TrimSpace(os.Getenv("PROFILE_AUTO_SYNC_COOLDOWN_SECONDS"))
+	if rawSeconds == "" {
+		return 300 * time.Second
+	}
+	parsedSeconds, err := strconv.Atoi(rawSeconds)
+	if err != nil || parsedSeconds <= 0 {
+		return 300 * time.Second
+	}
+	return time.Duration(parsedSeconds) * time.Second
+}
+
+/*
+ShouldTriggerBackgroundAutoSync enforces per-user cooldown debouncing so concurrent or frequent GetPreferences reads do not flood Open-Overleaf.
+*/
+func (h *PreferencesHandler) ShouldTriggerBackgroundAutoSync(userID string, now time.Time) bool {
+	trimmedUserID := strings.TrimSpace(userID)
+	if trimmedUserID == "" {
+		return false
+	}
+	cooldown := resolveProfileAutoSyncCooldown()
+	h.autoSyncMu.Lock()
+	defer h.autoSyncMu.Unlock()
+	if h.lastAutoSync == nil {
+		h.lastAutoSync = make(map[string]time.Time)
+	}
+	if lastAttempt, exists := h.lastAutoSync[trimmedUserID]; exists && now.Sub(lastAttempt) < cooldown {
+		return false
+	}
+	h.lastAutoSync[trimmedUserID] = now
+	return true
 }
 
 type CustomLinkItem = services.ProfileCustomLinkItem
@@ -724,12 +761,27 @@ func (h *PreferencesHandler) GetPreferences(c *gin.Context) {
 	}
 
 	userIdentifier, identifierOk := userID.(string)
-	if identifierOk && userIdentifier != "" && strings.ToLower(strings.TrimSpace(c.Query("sync"))) != "false" {
-		syncService := services.NewProfileSyncService(h.DB, h.AESKey, h.MCPSecret)
-		if syncService.ShouldAutoSyncProfile(c.Request.Context(), userIdentifier) {
-			syncCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
-			_, _ = syncService.SyncUserProfileBidirectional(syncCtx, userIdentifier, "auto")
-			cancel()
+	syncMode := strings.ToLower(strings.TrimSpace(c.Query("sync")))
+	if identifierOk && userIdentifier != "" && syncMode != "false" {
+		if syncMode == "true" {
+			syncService := services.NewProfileSyncService(h.DB, h.AESKey, h.MCPSecret)
+			if syncService.ShouldAutoSyncProfile(c.Request.Context(), userIdentifier) {
+				syncCtx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+				_, _ = syncService.SyncUserProfileBidirectional(syncCtx, userIdentifier, "auto")
+				cancel()
+			}
+		} else if h.ShouldTriggerBackgroundAutoSync(userIdentifier, time.Now()) {
+			databasePool := h.DB
+			aesKey := h.AESKey
+			mcpSecret := h.MCPSecret
+			go func(targetUser string) {
+				syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				syncService := services.NewProfileSyncService(databasePool, aesKey, mcpSecret)
+				if syncService.ShouldAutoSyncProfile(syncCtx, targetUser) {
+					_, _ = syncService.SyncUserProfileBidirectional(syncCtx, targetUser, "auto")
+				}
+			}(userIdentifier)
 		}
 	}
 

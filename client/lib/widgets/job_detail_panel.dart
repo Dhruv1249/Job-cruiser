@@ -26,6 +26,7 @@ class JobDetailPanel extends StatefulWidget {
     this.fxRates = const {},
     this.initialDisplayCurrency = 'ORIGINAL',
     this.apiService,
+    this.onJobHydrated,
   });
 
   final MatchedJob job;
@@ -39,6 +40,7 @@ class JobDetailPanel extends StatefulWidget {
   final Map<String, double> fxRates;
   final String initialDisplayCurrency;
   final ApiService? apiService;
+  final ValueChanged<MatchedJob>? onJobHydrated;
 
   @override
   State<JobDetailPanel> createState() => _JobDetailPanelState();
@@ -46,9 +48,11 @@ class JobDetailPanel extends StatefulWidget {
 
 class _JobDetailPanelState extends State<JobDetailPanel> {
   late final ApiService _apiService = widget.apiService ?? ApiService();
+  late MatchedJob _resolvedJob;
   bool _isSaving = false;
   bool _isTailoring = false;
   bool _isSubmittingFeedback = false;
+  bool _isLoadingFullDescription = false;
   late String _currentStatus;
   late bool _hasTailoredDocs;
   late bool _isAdmin;
@@ -72,6 +76,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   @override
   void initState() {
     super.initState();
+    _resolvedJob = widget.job;
     _currentStatus = widget.job.applicationStatus;
     _hasTailoredDocs = widget.job.hasTailoredDocs;
     _userFeedback = widget.job.userFeedback;
@@ -92,6 +97,7 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
     if (widget.job.jobId.isNotEmpty) {
       _apiService.markJobAsViewed(widget.job.jobId);
     }
+    _hydrateFullDescriptionIfNeeded();
   }
 
   @override
@@ -107,6 +113,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       _displayCurrency = widget.initialDisplayCurrency;
     }
     if (oldWidget.job.jobId != widget.job.jobId) {
+      _resolvedJob = widget.job;
+      _isLoadingFullDescription = false;
       _currentStatus = widget.job.applicationStatus;
       _hasTailoredDocs = widget.job.hasTailoredDocs;
       _userFeedback = widget.job.userFeedback;
@@ -117,6 +125,40 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
       if (widget.job.jobId.isNotEmpty) {
         _apiService.markJobAsViewed(widget.job.jobId);
       }
+      _hydrateFullDescriptionIfNeeded();
+    } else if (_resolvedJob.rawDescription.trim().isEmpty &&
+        widget.job.rawDescription.trim().isNotEmpty) {
+      _resolvedJob = widget.job;
+      _isLoadingFullDescription = false;
+    }
+  }
+
+  Future<void> _hydrateFullDescriptionIfNeeded() async {
+    final targetJobId = _resolvedJob.jobId;
+    if (targetJobId.isEmpty || _resolvedJob.rawDescription.trim().isNotEmpty) {
+      return;
+    }
+    _isLoadingFullDescription = true;
+    final hydrated = await _apiService.fetchJobById(targetJobId);
+    if (!mounted || _resolvedJob.jobId != targetJobId) {
+      return;
+    }
+    MatchedJob? hydratedMerged;
+    setState(() {
+      _isLoadingFullDescription = false;
+      if (hydrated != null) {
+        hydratedMerged = hydrated.copyWith(
+          applicationStatus: _currentStatus,
+          hasTailoredDocs: _hasTailoredDocs || hydrated.hasTailoredDocs,
+          userFeedback: _userFeedback,
+          feedbackTags: _feedbackTags.toList(),
+          feedbackReason: _feedbackReason,
+        );
+        _resolvedJob = hydratedMerged!;
+      }
+    });
+    if (hydratedMerged != null) {
+      widget.onJobHydrated?.call(hydratedMerged!);
     }
   }
 
@@ -308,10 +350,10 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   }
 
   void _copyJobDescriptionAndCompany() {
-    Clipboard.setData(ClipboardData(text: widget.job.copyableText));
+    Clipboard.setData(ClipboardData(text: _resolvedJob.copyableText));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Copied "${widget.job.company}" JD to clipboard'),
+        content: Text('Copied "${_resolvedJob.company}" JD to clipboard'),
         duration: const Duration(seconds: 2),
         behavior: SnackBarBehavior.floating,
       ),
@@ -1405,8 +1447,8 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
   }
 
   Widget _buildDescriptionCard() {
-    final hasRawDesc = widget.job.rawDescription.trim().isNotEmpty;
-    final hasSummary = widget.job.summary.trim().isNotEmpty;
+    final hasRawDesc = _resolvedJob.rawDescription.trim().isNotEmpty;
+    final hasSummary = _resolvedJob.summary.trim().isNotEmpty;
 
     return Container(
       width: double.infinity,
@@ -1430,23 +1472,33 @@ class _JobDetailPanelState extends State<JobDetailPanel> {
             ),
             const SizedBox(height: 6),
             Text(
-              widget.job.summary,
+              _resolvedJob.summary,
               style: const TextStyle(
                 fontSize: 14,
                 height: 1.5,
                 color: AppColors.onSurface,
               ),
             ),
-            if (hasRawDesc) const Divider(height: 24, color: AppColors.outlineVariant),
+            if (hasRawDesc || _isLoadingFullDescription)
+              const Divider(height: 24, color: AppColors.outlineVariant),
           ],
-          if (hasRawDesc) ...[
+          if (_isLoadingFullDescription && !hasRawDesc) ...[
+            const LinearProgressIndicator(minHeight: 2),
+            const SizedBox(height: 10),
+            const Text(
+              'Loading full job description...',
+              style: TextStyle(
+                fontSize: 13,
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
+          ] else if (hasRawDesc) ...[
             if (hasSummary) const SizedBox(height: 6),
             JobDescriptionRenderer(
-              content: widget.job.rawDescription,
+              content: _resolvedJob.rawDescription,
               onLinkTap: _openJobUrl,
             ),
-          ],
-          if (!hasRawDesc && !hasSummary) ...[
+          ] else if (!hasSummary) ...[
             const Text(
               'Full job description was not extracted cleanly.',
               style: TextStyle(

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/services"
 	"github.com/Dhruv1249/Job-cruiser/backend/utils"
@@ -22,11 +24,154 @@ func UnmarshalStringJSON(raw string, target interface{}) error {
 	return json.Unmarshal([]byte(raw), target)
 }
 
+type cachedStatsEntry struct {
+	payload   map[string]interface{}
+	expiresAt time.Time
+}
+
+type statsInFlightCall struct {
+	done    chan struct{}
+	payload map[string]interface{}
+	err     error
+}
+
+/*
+MatchedStatsCache caches per-user matched job analytics with TTL expiration and singleflight deduplication.
+*/
+type MatchedStatsCache struct {
+	mu       sync.Mutex
+	ttl      time.Duration
+	nowFunc  func() time.Time
+	entries  map[string]cachedStatsEntry
+	inFlight map[string]*statsInFlightCall
+}
+
+/*
+NewMatchedStatsCache constructs an in-memory TTL cache for matched job statistics payloads.
+*/
+func NewMatchedStatsCache(ttl time.Duration) *MatchedStatsCache {
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	return &MatchedStatsCache{
+		ttl:      ttl,
+		nowFunc:  time.Now,
+		entries:  make(map[string]cachedStatsEntry),
+		inFlight: make(map[string]*statsInFlightCall),
+	}
+}
+
+/*
+SetNowFunc overrides the clock function used for deterministic unit testing.
+*/
+func (cache *MatchedStatsCache) SetNowFunc(nowFunc func() time.Time) {
+	if cache == nil || nowFunc == nil {
+		return
+	}
+	cache.mu.Lock()
+	cache.nowFunc = nowFunc
+	cache.mu.Unlock()
+}
+
+/*
+InvalidateUser removes all cached analytics windows for the given user identifier.
+*/
+func (cache *MatchedStatsCache) InvalidateUser(userID string) {
+	if cache == nil {
+		return
+	}
+	prefix := userID + ":"
+	cache.mu.Lock()
+	for cacheKey := range cache.entries {
+		if strings.HasPrefix(cacheKey, prefix) {
+			delete(cache.entries, cacheKey)
+		}
+	}
+	cache.mu.Unlock()
+}
+
+/*
+GetOrCompute returns a cached stats payload or deduplicates concurrent recomputations via singleflight.
+*/
+func (cache *MatchedStatsCache) GetOrCompute(
+	userID string,
+	days int,
+	forceRefresh bool,
+	compute func() (map[string]interface{}, error),
+) (map[string]interface{}, error) {
+	cacheKey := fmt.Sprintf("%s:%d", userID, days)
+	now := cache.nowFunc()
+
+	cache.mu.Lock()
+	if !forceRefresh {
+		if cached, found := cache.entries[cacheKey]; found && now.Before(cached.expiresAt) {
+			cache.mu.Unlock()
+			return cached.payload, nil
+		}
+	}
+	if existingCall, running := cache.inFlight[cacheKey]; running {
+		cache.mu.Unlock()
+		<-existingCall.done
+		return existingCall.payload, existingCall.err
+	}
+	call := &statsInFlightCall{done: make(chan struct{})}
+	cache.inFlight[cacheKey] = call
+	cache.mu.Unlock()
+
+	payload, computeErr := compute()
+
+	cache.mu.Lock()
+	delete(cache.inFlight, cacheKey)
+	if computeErr == nil && payload != nil {
+		cache.entries[cacheKey] = cachedStatsEntry{
+			payload:   payload,
+			expiresAt: cache.nowFunc().Add(cache.ttl),
+		}
+	}
+	call.payload = payload
+	call.err = computeErr
+	close(call.done)
+	cache.mu.Unlock()
+
+	return payload, computeErr
+}
+
+func resolveStatsCacheTTL() time.Duration {
+	rawSeconds := strings.TrimSpace(os.Getenv("STATS_CACHE_TTL_SECONDS"))
+	if rawSeconds == "" {
+		return 60 * time.Second
+	}
+	parsedSeconds, err := strconv.Atoi(rawSeconds)
+	if err != nil || parsedSeconds <= 0 {
+		return 60 * time.Second
+	}
+	return time.Duration(parsedSeconds) * time.Second
+}
+
 /*
 MatchedJobsHandler serves personalized matched job feeds and job detail queries.
 */
 type MatchedJobsHandler struct {
-	DB *pgxpool.Pool
+	DB              *pgxpool.Pool
+	CurrencyService *services.CurrencyService
+	StatsCache      *MatchedStatsCache
+	statsCacheMu    sync.Mutex
+}
+
+func (h *MatchedJobsHandler) currencyService() *services.CurrencyService {
+	if h.CurrencyService != nil {
+		return h.CurrencyService
+	}
+	return services.NewCurrencyService(h.DB, "")
+}
+
+func (h *MatchedJobsHandler) statsCache() *MatchedStatsCache {
+	h.statsCacheMu.Lock()
+	defer h.statsCacheMu.Unlock()
+	if h.StatsCache == nil {
+		h.StatsCache = NewMatchedStatsCache(resolveStatsCacheTTL())
+	}
+	return h.StatsCache
 }
 
 /*
@@ -517,8 +662,7 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 
 	var fxRates map[string]float64
 	if h.DB != nil {
-		fxSvc := services.NewCurrencyService(h.DB, "")
-		fxRates = fxSvc.GetRates(c.Request.Context())
+		fxRates = h.currencyService().GetRates(c.Request.Context())
 	}
 
 	parseCSVList := func(raw string) []string {
@@ -726,358 +870,386 @@ func (h *MatchedJobsHandler) GetMatchedJobsStats(c *gin.Context) {
 		daysParam = 30
 	}
 
-	ctx := c.Request.Context()
-	fxSvc := services.NewCurrencyService(h.DB, "")
-	fxRates := fxSvc.GetRates(ctx)
-	calibSvc := services.NewMatchCalibrationService(h.DB)
+	forceRefresh := strings.ToLower(strings.TrimSpace(c.Query("refresh"))) == "true"
+	statsPayload, computeErr := h.statsCache().GetOrCompute(userIDStr, daysParam, forceRefresh, func() (map[string]interface{}, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 
-	userCurrency := "USD"
-	userMinSalary := 0
-	_ = h.DB.QueryRow(ctx, `SELECT COALESCE(NULLIF(currency, ''), 'USD'), COALESCE(min_salary, 0) FROM user_preferences WHERE user_id = $1`, userIDStr).Scan(&userCurrency, &userMinSalary)
+		fxSvc := h.currencyService()
+		fxRates := fxSvc.GetRates(ctx)
+		calibSvc := services.NewMatchCalibrationService(h.DB)
 
-	var totalEvaluated, totalMatched, new24h, new7d int
-	var tier90, tier80, tier60, tier35, tierBelow35 int
-	var viewedCount, appliedCount, tailoredCount, dismissedCount, easyApplyCount int
-	var salaryDisclosedCount, criteriaMetCount int
-	var avgScore float64
-	var minSalaryUSD, medianSalaryUSD, p75SalaryUSD, maxSalaryUSD int
+		userCurrency := "USD"
+		userMinSalary := 0
+		_ = h.DB.QueryRow(ctx, `SELECT COALESCE(NULLIF(currency, ''), 'USD'), COALESCE(min_salary, 0) FROM user_preferences WHERE user_id = $1`, userIDStr).Scan(&userCurrency, &userMinSalary)
 
-	var employmentBreakdown []gin.H
-	var workModelBreakdown []gin.H
-	var experienceBreakdown []gin.H
-	var sourceBreakdown []gin.H
-	var topCompanies []gin.H
-	var conversionByTier []gin.H
-	var calibrationSummary services.UserMatchCalibrationSummary
+		var totalEvaluated, totalMatched, new24h, new7d int
+		var tier90, tier80, tier60, tier35, tierBelow35 int
+		var viewedCount, appliedCount, tailoredCount, dismissedCount, easyApplyCount int
+		var salaryDisclosedCount, criteriaMetCount int
+		var avgScore float64
+		var minSalaryUSD, medianSalaryUSD, p75SalaryUSD, maxSalaryUSD int
 
-	var wg sync.WaitGroup
-	wg.Add(8)
+		var employmentBreakdown []gin.H
+		var workModelBreakdown []gin.H
+		var experienceBreakdown []gin.H
+		var sourceBreakdown []gin.H
+		var topCompanies []gin.H
+		var conversionByTier []gin.H
+		var calibrationSummary services.UserMatchCalibrationSummary
 
-	go func() {
-		defer wg.Done()
-		_ = h.DB.QueryRow(ctx, `
-			SELECT
-				COUNT(*)::int,
-				COUNT(*) FILTER (WHERE COALESCE(ujm.is_ai_matched, false) = true)::int,
-				COUNT(*) FILTER (WHERE j.scraped_at >= NOW() - INTERVAL '24 hours')::int,
-				COUNT(*) FILTER (WHERE j.scraped_at >= NOW() - INTERVAL '7 days')::int,
-				COUNT(*) FILTER (WHERE ujm.match_score >= 90)::int,
-				COUNT(*) FILTER (WHERE ujm.match_score >= 80 AND ujm.match_score < 90)::int,
-				COUNT(*) FILTER (WHERE ujm.match_score >= 60 AND ujm.match_score < 80)::int,
-				COUNT(*) FILTER (WHERE ujm.match_score >= 35 AND ujm.match_score < 60)::int,
-				COUNT(*) FILTER (WHERE ujm.match_score < 35)::int,
-				COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
-				COUNT(*) FILTER (WHERE ujv.viewed_at IS NOT NULL)::int,
-				COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int,
-				COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = ujm.job_id AND rv.status != 'failed'))::int,
-				COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int,
-				COUNT(*) FILTER (WHERE COALESCE(j.is_easy_apply, false) = true)::int,
-				COUNT(*) FILTER (WHERE COALESCE(j.salary_min_usd, j.salary_max_usd, j.salary_min, j.salary_max, 0) > 0)::int,
-				COUNT(*) FILTER (WHERE COALESCE(ujm.notification_criteria_met, true) = true)::int,
-				COALESCE(MIN(` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0), 0)::int,
-				COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0), 0)::int,
-				COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY ` + liveAnnualizedSalarySQLExpr(true) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(true) + ` > 0), 0)::int,
-				COALESCE(MAX(` + liveAnnualizedSalarySQLExpr(true) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(true) + ` > 0), 0)::int
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			LEFT JOIN user_job_views ujv ON ujv.user_id = ujm.user_id AND ujv.job_id = ujm.job_id
-			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
-			LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
-			WHERE ujm.user_id = $1
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval;
-		`, userIDStr, strconv.Itoa(daysParam)).Scan(
-			&totalEvaluated, &totalMatched, &new24h, &new7d,
-			&tier90, &tier80, &tier60, &tier35, &tierBelow35,
-			&avgScore, &viewedCount, &appliedCount, &tailoredCount, &dismissedCount, &easyApplyCount,
-			&salaryDisclosedCount, &criteriaMetCount,
-			&minSalaryUSD, &medianSalaryUSD, &p75SalaryUSD, &maxSalaryUSD,
-		)
-	}()
+		querySemaphore := make(chan struct{}, 2)
+		var wg sync.WaitGroup
+		wg.Add(8)
 
-	go func() {
-		defer wg.Done()
-		rows, err := h.DB.Query(ctx, `
-			SELECT COALESCE(NULLIF(LOWER(COALESCE(j.employment_type, j.job_type, '')), ''), 'unspecified') AS emp_type,
-			       COUNT(*)::int,
-			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
-			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
-			       COALESCE(ROUND(AVG(` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0)), 0)::int
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
-			WHERE ujm.user_id = $1
-			  AND COALESCE(ujm.is_dismissed, false) = false
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
-			GROUP BY 1
-			ORDER BY COUNT(*) DESC;
-		`, userIDStr, strconv.Itoa(daysParam))
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var empType string
-			var cnt, eliteCnt, avgSalUSD int
-			var avgSc float64
-			if scanErr := rows.Scan(&empType, &cnt, &eliteCnt, &avgSc, &avgSalUSD); scanErr == nil {
-				employmentBreakdown = append(employmentBreakdown, gin.H{
-					"employment_type": empType,
-					"count":           cnt,
-					"elite_count":     eliteCnt,
-					"avg_score":       avgSc,
-					"avg_salary_usd":  avgSalUSD,
-					"avg_salary_user": fxSvc.ConvertAmount(ctx, float64(avgSalUSD), "USD", userCurrency),
-				})
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			_ = h.DB.QueryRow(ctx, `
+				SELECT
+					COUNT(*)::int,
+					COUNT(*) FILTER (WHERE COALESCE(ujm.is_ai_matched, false) = true)::int,
+					COUNT(*) FILTER (WHERE j.scraped_at >= NOW() - INTERVAL '24 hours')::int,
+					COUNT(*) FILTER (WHERE j.scraped_at >= NOW() - INTERVAL '7 days')::int,
+					COUNT(*) FILTER (WHERE ujm.match_score >= 90)::int,
+					COUNT(*) FILTER (WHERE ujm.match_score >= 80 AND ujm.match_score < 90)::int,
+					COUNT(*) FILTER (WHERE ujm.match_score >= 60 AND ujm.match_score < 80)::int,
+					COUNT(*) FILTER (WHERE ujm.match_score >= 35 AND ujm.match_score < 60)::int,
+					COUNT(*) FILTER (WHERE ujm.match_score < 35)::int,
+					COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
+					COUNT(*) FILTER (WHERE ujv.viewed_at IS NOT NULL)::int,
+					COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int,
+					COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.user_id = $1 AND rv.job_id = ujm.job_id AND rv.status != 'failed'))::int,
+					COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int,
+					COUNT(*) FILTER (WHERE COALESCE(j.is_easy_apply, false) = true)::int,
+					COUNT(*) FILTER (WHERE COALESCE(j.salary_min_usd, j.salary_max_usd, j.salary_min, j.salary_max, 0) > 0)::int,
+					COUNT(*) FILTER (WHERE COALESCE(ujm.notification_criteria_met, true) = true)::int,
+					COALESCE(MIN(` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0), 0)::int,
+					COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0), 0)::int,
+					COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY ` + liveAnnualizedSalarySQLExpr(true) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(true) + ` > 0), 0)::int,
+					COALESCE(MAX(` + liveAnnualizedSalarySQLExpr(true) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(true) + ` > 0), 0)::int
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				LEFT JOIN user_job_views ujv ON ujv.user_id = ujm.user_id AND ujv.job_id = ujm.job_id
+				LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+				LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
+				WHERE ujm.user_id = $1
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval;
+			`, userIDStr, strconv.Itoa(daysParam)).Scan(
+				&totalEvaluated, &totalMatched, &new24h, &new7d,
+				&tier90, &tier80, &tier60, &tier35, &tierBelow35,
+				&avgScore, &viewedCount, &appliedCount, &tailoredCount, &dismissedCount, &easyApplyCount,
+				&salaryDisclosedCount, &criteriaMetCount,
+				&minSalaryUSD, &medianSalaryUSD, &p75SalaryUSD, &maxSalaryUSD,
+			)
+		}()
+
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			rows, err := h.DB.Query(ctx, `
+				SELECT COALESCE(NULLIF(LOWER(COALESCE(j.employment_type, j.job_type, '')), ''), 'unspecified') AS emp_type,
+				       COUNT(*)::int,
+				       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
+				       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
+				       COALESCE(ROUND(AVG(` + liveAnnualizedSalarySQLExpr(false) + `) FILTER (WHERE ` + liveAnnualizedSalarySQLExpr(false) + ` > 0)), 0)::int
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				LEFT JOIN currency_exchange_rates fx ON fx.currency_code = UPPER(COALESCE(NULLIF(TRIM(j.currency), ''), 'USD'))
+				WHERE ujm.user_id = $1
+				  AND COALESCE(ujm.is_dismissed, false) = false
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+				GROUP BY 1
+				ORDER BY COUNT(*) DESC;
+			`, userIDStr, strconv.Itoa(daysParam))
+			if err != nil {
+				return
 			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		rows, err := h.DB.Query(ctx, `
-			SELECT COALESCE(NULLIF(LOWER(j.work_model), ''), CASE WHEN j.is_remote THEN 'remote' ELSE 'onsite' END) AS wm,
-			       COUNT(*)::int,
-			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
-			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			WHERE ujm.user_id = $1
-			  AND COALESCE(ujm.is_dismissed, false) = false
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
-			GROUP BY 1
-			ORDER BY COUNT(*) DESC;
-		`, userIDStr, strconv.Itoa(daysParam))
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var wm string
-			var cnt, eliteCnt int
-			var avgSc float64
-			if scanErr := rows.Scan(&wm, &cnt, &eliteCnt, &avgSc); scanErr == nil {
-				workModelBreakdown = append(workModelBreakdown, gin.H{
-					"work_model":  wm,
-					"count":       cnt,
-					"elite_count": eliteCnt,
-					"avg_score":   avgSc,
-				})
+			defer rows.Close()
+			for rows.Next() {
+				var empType string
+				var cnt, eliteCnt, avgSalUSD int
+				var avgSc float64
+				if scanErr := rows.Scan(&empType, &cnt, &eliteCnt, &avgSc, &avgSalUSD); scanErr == nil {
+					employmentBreakdown = append(employmentBreakdown, gin.H{
+						"employment_type": empType,
+						"count":           cnt,
+						"elite_count":     eliteCnt,
+						"avg_score":       avgSc,
+						"avg_salary_usd":  avgSalUSD,
+						"avg_salary_user": services.ConvertCurrencyAmount(float64(avgSalUSD), "USD", userCurrency, fxRates),
+					})
+				}
 			}
-		}
-	}()
+		}()
 
-	go func() {
-		defer wg.Done()
-		rows, err := h.DB.Query(ctx, `
-			SELECT CASE
-				WHEN j.inferred_required_yoe IS NULL THEN 'unspecified'
-				WHEN j.inferred_required_yoe = 0 THEN '0_intern_fresher'
-				WHEN j.inferred_required_yoe <= 2 THEN '1_2_entry'
-				WHEN j.inferred_required_yoe <= 5 THEN '3_5_mid'
-				ELSE '6_plus_senior'
-			END AS yoe_band,
-			       COUNT(*)::int,
-			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			WHERE ujm.user_id = $1
-			  AND COALESCE(ujm.is_dismissed, false) = false
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
-			GROUP BY 1
-			ORDER BY 1 ASC;
-		`, userIDStr, strconv.Itoa(daysParam))
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var band string
-			var cnt int
-			var avgSc float64
-			if scanErr := rows.Scan(&band, &cnt, &avgSc); scanErr == nil {
-				experienceBreakdown = append(experienceBreakdown, gin.H{
-					"band":      band,
-					"count":     cnt,
-					"avg_score": avgSc,
-				})
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			rows, err := h.DB.Query(ctx, `
+				SELECT COALESCE(NULLIF(LOWER(j.work_model), ''), CASE WHEN j.is_remote THEN 'remote' ELSE 'onsite' END) AS wm,
+				       COUNT(*)::int,
+				       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
+				       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				WHERE ujm.user_id = $1
+				  AND COALESCE(ujm.is_dismissed, false) = false
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+				GROUP BY 1
+				ORDER BY COUNT(*) DESC;
+			`, userIDStr, strconv.Itoa(daysParam))
+			if err != nil {
+				return
 			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		rows, err := h.DB.Query(ctx, `
-			SELECT COALESCE(NULLIF(j.source, ''), 'unknown'),
-			       COUNT(*)::int,
-			       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
-			       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
-			       COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
-			WHERE ujm.user_id = $1
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
-			GROUP BY 1
-			ORDER BY COUNT(*) FILTER (WHERE ujm.match_score >= 80) DESC, COUNT(*) DESC
-			LIMIT 12;
-		`, userIDStr, strconv.Itoa(daysParam))
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var src string
-			var cnt, eliteCnt, appCnt int
-			var avgSc float64
-			if scanErr := rows.Scan(&src, &cnt, &eliteCnt, &avgSc, &appCnt); scanErr == nil {
-				sourceBreakdown = append(sourceBreakdown, gin.H{
-					"source":        src,
-					"count":         cnt,
-					"elite_count":   eliteCnt,
-					"avg_score":     avgSc,
-					"applied_count": appCnt,
-				})
+			defer rows.Close()
+			for rows.Next() {
+				var wm string
+				var cnt, eliteCnt int
+				var avgSc float64
+				if scanErr := rows.Scan(&wm, &cnt, &eliteCnt, &avgSc); scanErr == nil {
+					workModelBreakdown = append(workModelBreakdown, gin.H{
+						"work_model":  wm,
+						"count":       cnt,
+						"elite_count": eliteCnt,
+						"avg_score":   avgSc,
+					})
+				}
 			}
-		}
-	}()
+		}()
 
-	go func() {
-		defer wg.Done()
-		rows, err := h.DB.Query(ctx, `
-			SELECT c.name, COUNT(*)::int, COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			JOIN companies c ON c.id = j.company_id
-			WHERE ujm.user_id = $1
-			  AND ujm.match_score >= 70
-			  AND COALESCE(ujm.is_dismissed, false) = false
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
-			GROUP BY c.name
-			ORDER BY COUNT(*) DESC, AVG(ujm.match_score) DESC
-			LIMIT 10;
-		`, userIDStr, strconv.Itoa(daysParam))
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			var cnt int
-			var avgSc float64
-			if scanErr := rows.Scan(&name, &cnt, &avgSc); scanErr == nil {
-				topCompanies = append(topCompanies, gin.H{
-					"company_name": name,
-					"count":        cnt,
-					"avg_score":    avgSc,
-				})
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			rows, err := h.DB.Query(ctx, `
+				SELECT CASE
+					WHEN j.inferred_required_yoe IS NULL THEN 'unspecified'
+					WHEN j.inferred_required_yoe = 0 THEN '0_intern_fresher'
+					WHEN j.inferred_required_yoe <= 2 THEN '1_2_entry'
+					WHEN j.inferred_required_yoe <= 5 THEN '3_5_mid'
+					ELSE '6_plus_senior'
+				END AS yoe_band,
+				       COUNT(*)::int,
+				       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				WHERE ujm.user_id = $1
+				  AND COALESCE(ujm.is_dismissed, false) = false
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+				GROUP BY 1
+				ORDER BY 1 ASC;
+			`, userIDStr, strconv.Itoa(daysParam))
+			if err != nil {
+				return
 			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		rows, err := h.DB.Query(ctx, `
-			SELECT CASE
-				WHEN ujm.match_score >= 90 THEN '90-100'
-				WHEN ujm.match_score >= 80 THEN '80-89'
-				WHEN ujm.match_score >= 60 THEN '60-79'
-				ELSE 'below_60'
-			END AS tier,
-			       COUNT(*)::int,
-			       COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int,
-			       COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int
-			FROM user_job_matches ujm
-			JOIN jobs j ON j.id = ujm.job_id
-			LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
-			WHERE ujm.user_id = $1
-			  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
-			GROUP BY 1;
-		`, userIDStr, strconv.Itoa(daysParam))
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var tier string
-			var totalCnt, appCnt, disCnt int
-			if scanErr := rows.Scan(&tier, &totalCnt, &appCnt, &disCnt); scanErr == nil {
-				conversionByTier = append(conversionByTier, gin.H{
-					"tier":            tier,
-					"total":           totalCnt,
-					"applied_count":   appCnt,
-					"dismissed_count": disCnt,
-				})
+			defer rows.Close()
+			for rows.Next() {
+				var band string
+				var cnt int
+				var avgSc float64
+				if scanErr := rows.Scan(&band, &cnt, &avgSc); scanErr == nil {
+					experienceBreakdown = append(experienceBreakdown, gin.H{
+						"band":      band,
+						"count":     cnt,
+						"avg_score": avgSc,
+					})
+				}
 			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			rows, err := h.DB.Query(ctx, `
+				SELECT COALESCE(NULLIF(j.source, ''), 'unknown'),
+				       COUNT(*)::int,
+				       COUNT(*) FILTER (WHERE ujm.match_score >= 80)::int,
+				       COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8,
+				       COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+				WHERE ujm.user_id = $1
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+				GROUP BY 1
+				ORDER BY COUNT(*) FILTER (WHERE ujm.match_score >= 80) DESC, COUNT(*) DESC
+				LIMIT 12;
+			`, userIDStr, strconv.Itoa(daysParam))
+			if err != nil {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var src string
+				var cnt, eliteCnt, appCnt int
+				var avgSc float64
+				if scanErr := rows.Scan(&src, &cnt, &eliteCnt, &avgSc, &appCnt); scanErr == nil {
+					sourceBreakdown = append(sourceBreakdown, gin.H{
+						"source":        src,
+						"count":         cnt,
+						"elite_count":   eliteCnt,
+						"avg_score":     avgSc,
+						"applied_count": appCnt,
+					})
+				}
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			rows, err := h.DB.Query(ctx, `
+				SELECT c.name, COUNT(*)::int, COALESCE(ROUND(AVG(ujm.match_score), 1), 0)::float8
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				JOIN companies c ON c.id = j.company_id
+				WHERE ujm.user_id = $1
+				  AND ujm.match_score >= 70
+				  AND COALESCE(ujm.is_dismissed, false) = false
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+				GROUP BY c.name
+				ORDER BY COUNT(*) DESC, AVG(ujm.match_score) DESC
+				LIMIT 10;
+			`, userIDStr, strconv.Itoa(daysParam))
+			if err != nil {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var name string
+				var cnt int
+				var avgSc float64
+				if scanErr := rows.Scan(&name, &cnt, &avgSc); scanErr == nil {
+					topCompanies = append(topCompanies, gin.H{
+						"company_name": name,
+						"count":        cnt,
+						"avg_score":    avgSc,
+					})
+				}
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			rows, err := h.DB.Query(ctx, `
+				SELECT CASE
+					WHEN ujm.match_score >= 90 THEN '90-100'
+					WHEN ujm.match_score >= 80 THEN '80-89'
+					WHEN ujm.match_score >= 60 THEN '60-79'
+					ELSE 'below_60'
+				END AS tier,
+				       COUNT(*)::int,
+				       COUNT(*) FILTER (WHERE app.job_id IS NOT NULL)::int,
+				       COUNT(*) FILTER (WHERE COALESCE(ujm.is_dismissed, false) = true)::int
+				FROM user_job_matches ujm
+				JOIN jobs j ON j.id = ujm.job_id
+				LEFT JOIN applications app ON app.user_id = ujm.user_id AND app.job_id = ujm.job_id
+				WHERE ujm.user_id = $1
+				  AND j.scraped_at >= NOW() - ($2 || ' days')::interval
+				GROUP BY 1;
+			`, userIDStr, strconv.Itoa(daysParam))
+			if err != nil {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var tier string
+				var totalCnt, appCnt, disCnt int
+				if scanErr := rows.Scan(&tier, &totalCnt, &appCnt, &disCnt); scanErr == nil {
+					conversionByTier = append(conversionByTier, gin.H{
+						"tier":            tier,
+						"total":           totalCnt,
+						"applied_count":   appCnt,
+						"dismissed_count": disCnt,
+					})
+				}
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			querySemaphore <- struct{}{}
+			defer func() { <-querySemaphore }()
+			calibrationSummary = calibSvc.ComputeUserCalibrationSummary(ctx, userIDStr)
+		}()
+
+		wg.Wait()
+
+		if employmentBreakdown == nil {
+			employmentBreakdown = []gin.H{}
 		}
-	}()
+		if workModelBreakdown == nil {
+			workModelBreakdown = []gin.H{}
+		}
+		if experienceBreakdown == nil {
+			experienceBreakdown = []gin.H{}
+		}
+		if sourceBreakdown == nil {
+			sourceBreakdown = []gin.H{}
+		}
+		if topCompanies == nil {
+			topCompanies = []gin.H{}
+		}
+		if conversionByTier == nil {
+			conversionByTier = []gin.H{}
+		}
 
-	go func() {
-		defer wg.Done()
-		calibrationSummary = calibSvc.ComputeUserCalibrationSummary(ctx, userIDStr)
-	}()
-
-	wg.Wait()
-
-	if employmentBreakdown == nil {
-		employmentBreakdown = []gin.H{}
-	}
-	if workModelBreakdown == nil {
-		workModelBreakdown = []gin.H{}
-	}
-	if experienceBreakdown == nil {
-		experienceBreakdown = []gin.H{}
-	}
-	if sourceBreakdown == nil {
-		sourceBreakdown = []gin.H{}
-	}
-	if topCompanies == nil {
-		topCompanies = []gin.H{}
-	}
-	if conversionByTier == nil {
-		conversionByTier = []gin.H{}
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"window_days":            daysParam,
-		"total_evaluated":        totalEvaluated,
-		"total_matched":          totalMatched,
-		"new_last_24h":           new24h,
-		"new_last_7d":            new7d,
-		"avg_score":              avgScore,
-		"viewed_count":           viewedCount,
-		"applied_count":          appliedCount,
-		"tailored_count":         tailoredCount,
-		"dismissed_count":        dismissedCount,
-		"easy_apply_count":       easyApplyCount,
-		"salary_disclosed_count": salaryDisclosedCount,
-		"criteria_met_count":     criteriaMetCount,
-		"score_tiers": gin.H{
-			"tier_90_100":  tier90,
-			"tier_80_89":   tier80,
-			"tier_60_79":   tier60,
-			"tier_35_59":   tier35,
-			"tier_below_35": tierBelow35,
-		},
-		"salary_summary": gin.H{
-			"user_currency":       userCurrency,
-			"user_min_salary":     userMinSalary,
-			"disclosed_count":     salaryDisclosedCount,
-			"min_usd":             minSalaryUSD,
-			"median_usd":          medianSalaryUSD,
-			"p75_usd":             p75SalaryUSD,
-			"max_usd":             maxSalaryUSD,
-			"median_user_currency": fxSvc.ConvertAmount(ctx, float64(medianSalaryUSD), "USD", userCurrency),
-			"p75_user_currency":    fxSvc.ConvertAmount(ctx, float64(p75SalaryUSD), "USD", userCurrency),
-		},
-		"employment_breakdown":  employmentBreakdown,
-		"work_model_breakdown":  workModelBreakdown,
-		"experience_breakdown":  experienceBreakdown,
-		"source_breakdown":      sourceBreakdown,
-		"top_companies":         topCompanies,
-		"conversion_by_tier":    conversionByTier,
-		"ai_calibration_summary": calibrationSummary,
-		"fx_rates":              fxRates,
+		return map[string]interface{}{
+			"window_days":            daysParam,
+			"total_evaluated":        totalEvaluated,
+			"total_matched":          totalMatched,
+			"new_last_24h":           new24h,
+			"new_last_7d":            new7d,
+			"avg_score":              avgScore,
+			"viewed_count":           viewedCount,
+			"applied_count":          appliedCount,
+			"tailored_count":         tailoredCount,
+			"dismissed_count":        dismissedCount,
+			"easy_apply_count":       easyApplyCount,
+			"salary_disclosed_count": salaryDisclosedCount,
+			"criteria_met_count":     criteriaMetCount,
+			"score_tiers": gin.H{
+				"tier_90_100":   tier90,
+				"tier_80_89":    tier80,
+				"tier_60_79":    tier60,
+				"tier_35_59":    tier35,
+				"tier_below_35": tierBelow35,
+			},
+			"salary_summary": gin.H{
+				"user_currency":        userCurrency,
+				"user_min_salary":      userMinSalary,
+				"disclosed_count":      salaryDisclosedCount,
+				"min_usd":              minSalaryUSD,
+				"median_usd":           medianSalaryUSD,
+				"p75_usd":              p75SalaryUSD,
+				"max_usd":              maxSalaryUSD,
+				"median_user_currency": services.ConvertCurrencyAmount(float64(medianSalaryUSD), "USD", userCurrency, fxRates),
+				"p75_user_currency":    services.ConvertCurrencyAmount(float64(p75SalaryUSD), "USD", userCurrency, fxRates),
+			},
+			"employment_breakdown":   employmentBreakdown,
+			"work_model_breakdown":   workModelBreakdown,
+			"experience_breakdown":   experienceBreakdown,
+			"source_breakdown":       sourceBreakdown,
+			"top_companies":          topCompanies,
+			"conversion_by_tier":     conversionByTier,
+			"ai_calibration_summary": calibrationSummary,
+			"fx_rates":               fxRates,
+		}, nil
 	})
+	if computeErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to compute matched jobs statistics"})
+		return
+	}
+
+	c.JSON(http.StatusOK, statsPayload)
 }
 
 /*
