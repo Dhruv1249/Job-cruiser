@@ -122,7 +122,41 @@ export type ExtensionMessage =
       action: 'SIDEPANEL_VISIBILITY_CHANGED';
       payload: { isOpen: boolean };
     }
-  | { action: 'CHECK_SIDEPANEL_OPEN' };
+  | { action: 'CHECK_SIDEPANEL_OPEN' }
+  | { action: 'AUTOFILL_PAGE' }
+  | { action: 'COLLECT_PAGE_ANSWERS' }
+  | { action: 'GET_PAGE_JOB_CONTEXT' }
+  | {
+      action: 'FETCH_CURRENT_JOB_CONTEXT';
+      payload: {
+        jobUrl: string;
+        companyName?: string | null;
+        jobTitle?: string | null;
+      };
+    }
+  | {
+      action: 'UPDATE_APPLICATION_STATUS';
+      payload: {
+        jobId: string;
+        applicationId?: string;
+        status: string;
+      };
+    }
+  | {
+      action: 'FETCH_DOC_PDF';
+      payload: {
+        kind: 'resume' | 'cover_letter';
+        versionId: string;
+      };
+    }
+  | {
+      action: 'INJECT_RESUME_FILE';
+      payload: {
+        kind: 'resume' | 'cover_letter';
+        fileName: string;
+        base64Data: string;
+      };
+    };
 
 /**
  * Supported autocomplete suggestion action types.

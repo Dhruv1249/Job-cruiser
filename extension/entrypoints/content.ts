@@ -1,9 +1,15 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import browser from 'webextension-polyfill';
+import { AdapterRegistry } from '../lib/adapters/adapter-registry';
 import { AutocompleteOverlay } from '../lib/autocomplete-overlay';
 import { FieldClassifier } from '../lib/field-classifier';
 import { FocusMonitor } from '../lib/focus-monitor';
 import { InputInjector } from '../lib/input-injector';
+import {
+  collectSaveableAnswers,
+  countAutofillControls,
+  fillPageFields,
+} from '../lib/page-autofill';
 import { SkillsInjector } from '../lib/skills-injector';
 import {
   CONFIGURATION_STORAGE_KEY,
@@ -29,6 +35,7 @@ import {
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_idle',
+  allFrames: true,
   async main() {
     let candidateProfile: QuickFillProfile = DEFAULT_PROFILE;
     let extensionConfiguration: ExtensionConfig = DEFAULT_CONFIGURATION;
@@ -98,6 +105,7 @@ export default defineContentScript({
     document.addEventListener('select', trackActiveEditable, true);
 
     const fieldClassifier = new FieldClassifier();
+    const adapterRegistry = new AdapterRegistry();
     const inputInjector = new InputInjector();
     const skillsInjector = new SkillsInjector(inputInjector);
     const autocompleteOverlay = new AutocompleteOverlay(() => {});
@@ -121,7 +129,7 @@ export default defineContentScript({
 
     focusMonitor.start();
 
-    if (isJobCruiserPortal(window.location.href)) {
+    if (window.self === window.top && isJobCruiserPortal(window.location.href)) {
       let lastBroadcastedToken: string | null = null;
 
       const broadcastDetectedToken = async () => {
@@ -181,16 +189,16 @@ export default defineContentScript({
       }
       if (extensionMessage.action === 'INJECT_AT_CURSOR') {
         const textPayload = (extensionMessage.payload as { text?: string })?.text ?? '';
-        let target = lastActiveEditableElement;
-        if (!target || !target.isConnected) {
-          const active = document.activeElement;
-          if (
-            active instanceof HTMLInputElement ||
-            active instanceof HTMLTextAreaElement ||
-            (active instanceof HTMLElement && active.isContentEditable)
-          ) {
-            target = active;
-          }
+        let target: HTMLElement | null = null;
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          (active instanceof HTMLElement && active.isContentEditable)
+        ) {
+          target = active;
+        } else if (lastActiveEditableElement && lastActiveEditableElement.isConnected) {
+          target = lastActiveEditableElement;
         }
 
         if (textPayload && target && target.isConnected) {
@@ -202,7 +210,80 @@ export default defineContentScript({
           );
           return { success: true };
         }
-        return { success: false };
+        return undefined;
+      }
+      if (extensionMessage.action === 'AUTOFILL_PAGE') {
+        if (countAutofillControls(document) === 0) {
+          return undefined;
+        }
+        const result = fillPageFields(
+          document,
+          candidateProfile,
+          fieldClassifier,
+          adapterRegistry,
+          inputInjector
+        );
+        return { success: true, ...result };
+      }
+      if (extensionMessage.action === 'COLLECT_PAGE_ANSWERS') {
+        if (countAutofillControls(document) === 0) {
+          return undefined;
+        }
+        const candidates = collectSaveableAnswers(
+          document,
+          candidateProfile,
+          fieldClassifier,
+          adapterRegistry
+        );
+        return { success: true, candidates };
+      }
+      if (extensionMessage.action === 'GET_PAGE_JOB_CONTEXT') {
+        const activeAdapter = adapterRegistry.detectActiveAdapter();
+        const isTopFrame = window.self === window.top;
+        if (!isTopFrame && !activeAdapter.detect()) {
+          return undefined;
+        }
+        const metadata = activeAdapter.getJobMetadata() ?? {
+          jobTitle: document.title || null,
+          companyName: null,
+          jobUrl: window.location.href,
+          isApplicationPage: false,
+        };
+        return { success: true, context: metadata };
+      }
+      if (extensionMessage.action === 'INJECT_RESUME_FILE') {
+        const fileInputs = Array.from(
+          document.querySelectorAll('input[type="file"]')
+        ) as HTMLInputElement[];
+        if (fileInputs.length === 0) {
+          return undefined;
+        }
+        const expectedFieldType =
+          extensionMessage.payload.kind === 'cover_letter'
+            ? 'cover_letter_upload'
+            : 'resume_upload';
+        let targetInput = fileInputs.find(
+          (inputEl) =>
+            fieldClassifier.classify(inputEl).fieldType === expectedFieldType
+        );
+        if (!targetInput) {
+          targetInput = fileInputs[0];
+        }
+        if (!targetInput) {
+          return { success: false, error: 'No matching file input found' };
+        }
+        const binaryString = atob(extensionMessage.payload.base64Data);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i += 1) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+        const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
+        await inputInjector.injectFileUpload(
+          targetInput,
+          pdfBlob,
+          extensionMessage.payload.fileName
+        );
+        return { success: true };
       }
       return undefined;
     });

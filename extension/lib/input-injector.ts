@@ -40,7 +40,11 @@ export class InputInjector {
       new Event('change', { bubbles: true, composed: true })
     );
 
-    element.blur();
+    try {
+      element.setSelectionRange(value.length, value.length);
+    } catch {
+      return;
+    }
   }
 
   /**

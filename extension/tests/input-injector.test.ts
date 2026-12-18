@@ -9,20 +9,25 @@ describe('InputInjector', () => {
     document.body.innerHTML = '';
   });
 
-  it('injects text value into text input and dispatches input and change events', () => {
+  it('injects text value into text input without blurring focus', () => {
     const inputElement = document.createElement('input');
     document.body.appendChild(inputElement);
+    inputElement.focus();
 
     const inputEventListener = vi.fn();
     const changeEventListener = vi.fn();
+    const blurEventListener = vi.fn();
     inputElement.addEventListener('input', inputEventListener);
     inputElement.addEventListener('change', changeEventListener);
+    inputElement.addEventListener('blur', blurEventListener);
 
     injector.injectTextValue(inputElement, 'Ada Lovelace');
 
     expect(inputElement.value).toBe('Ada Lovelace');
     expect(inputEventListener).toHaveBeenCalledTimes(1);
     expect(changeEventListener).toHaveBeenCalledTimes(1);
+    expect(blurEventListener).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(inputElement);
   });
 
   it('injects text value into textarea element and dispatches events', () => {

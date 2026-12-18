@@ -1,4 +1,6 @@
 import browser from 'webextension-polyfill';
+import { JobPageMetadata } from './adapters/adapter-interface';
+import { MatchedPageJobSummary, matchJobForPage } from './page-autofill';
 import {
   BackendPreferencesResponse,
   ExtensionConfig,
@@ -509,6 +511,251 @@ export class StorageService {
       deletedFieldIds: customAnswers?.deleted_field_ids ?? [],
       fieldOverrides: customAnswers?.field_overrides ?? {},
     };
+  }
+
+  /**
+   * Queries Job Cruiser matched jobs, CRM applications, and tailored documents matching the active browser page.
+   */
+  public async fetchCurrentJobAndDocsContext(
+    pageContext: JobPageMetadata
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    matchedJob: MatchedPageJobSummary | null;
+    resumes: Array<Record<string, unknown>>;
+    coverLetters: Array<Record<string, unknown>>;
+  }> {
+    const activeConfig = await this.getConfig();
+    if (
+      activeConfig.mode !== 'connected' ||
+      !activeConfig.backendUrl.trim() ||
+      !activeConfig.apiSecret.trim() ||
+      activeConfig.isSessionExpired
+    ) {
+      return {
+        success: false,
+        error: 'Connect to Job Cruiser to match current job and tailored docs.',
+        matchedJob: null,
+        resumes: [],
+        coverLetters: [],
+      };
+    }
+
+    const baseUrl = resolveBackendUrl(activeConfig.backendUrl);
+    const headers = {
+      Accept: 'application/json',
+      Authorization: `Bearer ${activeConfig.apiSecret.trim()}`,
+    };
+
+    try {
+      const searchTerm =
+        pageContext.companyName?.trim() || pageContext.jobTitle?.trim() || '';
+      const jobsUrl = searchTerm
+        ? `${baseUrl}/api/jobs/matched?search=${encodeURIComponent(searchTerm)}&limit=10&include_description=false`
+        : `${baseUrl}/api/jobs/matched?limit=25&include_description=false`;
+
+      const [jobsRes, appsRes, resumesRes, coverLettersRes] = await Promise.all([
+        fetch(jobsUrl, { headers }),
+        fetch(`${baseUrl}/api/applications`, { headers }),
+        fetch(`${baseUrl}/api/resume-versions`, { headers }),
+        fetch(`${baseUrl}/api/cover-letters`, { headers }),
+      ]);
+
+      if (jobsRes.status === 401 || appsRes.status === 401) {
+        return {
+          success: false,
+          error: '401 Unauthorized session token.',
+          matchedJob: null,
+          resumes: [],
+          coverLetters: [],
+        };
+      }
+
+      const jobsJson = jobsRes.ok
+        ? ((await jobsRes.json()) as { jobs?: Array<Record<string, unknown>> })
+        : { jobs: [] };
+      const appsJson = appsRes.ok
+        ? ((await appsRes.json()) as { data?: Array<Record<string, unknown>> })
+        : { data: [] };
+      const resumesJson = resumesRes.ok
+        ? ((await resumesRes.json()) as { data?: Array<Record<string, unknown>> })
+        : { data: [] };
+      const coversJson = coverLettersRes.ok
+        ? ((await coverLettersRes.json()) as {
+            data?: Array<Record<string, unknown>>;
+          })
+        : { data: [] };
+
+      const matchedJob = matchJobForPage(
+        jobsJson.jobs ?? [],
+        appsJson.data ?? [],
+        pageContext
+      );
+
+      const allResumes = resumesJson.data ?? [];
+      const allCovers = coversJson.data ?? [];
+      const targetJobId = matchedJob?.jobId ?? '';
+
+      const prioritizedResumes = targetJobId
+        ? allResumes.filter((item) => String(item.job_id ?? '') === targetJobId)
+        : [];
+      const defaultResumes = allResumes.filter((item) => Boolean(item.is_default));
+      const resumesToReturn =
+        prioritizedResumes.length > 0
+          ? prioritizedResumes
+          : defaultResumes.length > 0
+            ? defaultResumes
+            : allResumes.slice(0, 3);
+
+      const coversToReturn = targetJobId
+        ? allCovers.filter((item) => String(item.job_id ?? '') === targetJobId)
+        : allCovers.slice(0, 2);
+
+      return {
+        success: true,
+        matchedJob,
+        resumes: resumesToReturn,
+        coverLetters: coversToReturn,
+      };
+    } catch (error: unknown) {
+      return {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Failed fetching job context from backend',
+        matchedJob: null,
+        resumes: [],
+        coverLetters: [],
+      };
+    }
+  }
+
+  /**
+   * Creates or updates a CRM application status record for a Job Cruiser job.
+   */
+  public async upsertApplicationStatus(payload: {
+    jobId: string;
+    applicationId?: string;
+    status: string;
+  }): Promise<{ success: boolean; applicationId?: string; error?: string }> {
+    const activeConfig = await this.getConfig();
+    if (
+      activeConfig.mode !== 'connected' ||
+      !activeConfig.backendUrl.trim() ||
+      !activeConfig.apiSecret.trim()
+    ) {
+      return { success: false, error: 'Backend connection required' };
+    }
+
+    const baseUrl = resolveBackendUrl(activeConfig.backendUrl);
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${activeConfig.apiSecret.trim()}`,
+    };
+
+    try {
+      if (payload.applicationId) {
+        const res = await fetch(
+          `${baseUrl}/api/applications/${encodeURIComponent(payload.applicationId)}/status`,
+          {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({ status: payload.status }),
+          }
+        );
+        if (!res.ok) {
+          return { success: false, error: `Update failed (${res.status})` };
+        }
+        return { success: true, applicationId: payload.applicationId };
+      }
+
+      const createRes = await fetch(`${baseUrl}/api/applications`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ job_id: payload.jobId, status: payload.status }),
+      });
+
+      if (createRes.status === 409) {
+        const appsRes = await fetch(`${baseUrl}/api/applications`, { headers });
+        if (appsRes.ok) {
+          const appsJson = (await appsRes.json()) as {
+            data?: Array<Record<string, unknown>>;
+          };
+          const existing = (appsJson.data ?? []).find(
+            (item) => String(item.job_id ?? '') === payload.jobId
+          );
+          const existingId = String(existing?.application_id ?? '');
+          if (existingId) {
+            return await this.upsertApplicationStatus({
+              jobId: payload.jobId,
+              applicationId: existingId,
+              status: payload.status,
+            });
+          }
+        }
+      }
+
+      if (!createRes.ok) {
+        return { success: false, error: `Save failed (${createRes.status})` };
+      }
+      const created = (await createRes.json()) as { application_id?: string };
+      return { success: true, applicationId: created.application_id };
+    } catch (error: unknown) {
+      return {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Failed updating application status',
+      };
+    }
+  }
+
+  /**
+   * Fetches compiled PDF base64 data for a tailored resume or cover letter version.
+   */
+  public async fetchDocumentPdfBase64(
+    kind: 'resume' | 'cover_letter',
+    versionId: string
+  ): Promise<{ success: boolean; pdfBase64?: string; error?: string }> {
+    const activeConfig = await this.getConfig();
+    if (
+      activeConfig.mode !== 'connected' ||
+      !activeConfig.backendUrl.trim() ||
+      !activeConfig.apiSecret.trim()
+    ) {
+      return { success: false, error: 'Backend connection required' };
+    }
+
+    const baseUrl = resolveBackendUrl(activeConfig.backendUrl);
+    const pathSegment = kind === 'resume' ? 'resume-versions' : 'cover-letters';
+
+    try {
+      const res = await fetch(
+        `${baseUrl}/api/${pathSegment}/${encodeURIComponent(versionId)}/pdf`,
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${activeConfig.apiSecret.trim()}`,
+          },
+        }
+      );
+      if (!res.ok) {
+        return { success: false, error: `PDF fetch failed (${res.status})` };
+      }
+      const parsed = (await res.json()) as { pdf_base64?: string };
+      if (!parsed.pdf_base64) {
+        return { success: false, error: 'Empty PDF payload returned' };
+      }
+      return { success: true, pdfBase64: parsed.pdf_base64 };
+    } catch (error: unknown) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Failed fetching PDF',
+      };
+    }
   }
 }
 

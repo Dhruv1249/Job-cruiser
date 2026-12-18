@@ -1,6 +1,7 @@
 import { JSX, render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import browser from 'webextension-polyfill';
+import { MatchedPageJobSummary } from '../../lib/page-autofill';
 import {
   DEFAULT_CONFIGURATION,
   DEFAULT_PROFILE,
@@ -911,6 +912,214 @@ function VaultEditor({
   const [newCustomCategory, setNewCustomCategory] = useState<string>('Custom Answers');
   const [isCustomCategoryMode, setIsCustomCategoryMode] = useState<boolean>(false);
   const [customCategoryInput, setCustomCategoryInput] = useState<string>('');
+  const [isFillingPage, setIsFillingPage] = useState<boolean>(false);
+  const [isCapturingAnswers, setIsCapturingAnswers] = useState<boolean>(false);
+  const [capturedAnswers, setCapturedAnswers] = useState<CustomFormField[]>([]);
+  const [matchedPageJob, setMatchedPageJob] = useState<MatchedPageJobSummary | null>(null);
+  const [tailoredResumes, setTailoredResumes] = useState<Array<Record<string, unknown>>>([]);
+  const [tailoredCoverLetters, setTailoredCoverLetters] = useState<Array<Record<string, unknown>>>([]);
+  const [isLoadingJobContext, setIsLoadingJobContext] = useState<boolean>(false);
+  const [busyDocId, setBusyDocId] = useState<string | null>(null);
+
+  const loadActiveTabJobContext = useCallback(async () => {
+    if (!isConnected) {
+      setMatchedPageJob(null);
+      setTailoredResumes([]);
+      setTailoredCoverLetters([]);
+      return;
+    }
+    setIsLoadingJobContext(true);
+    try {
+      const pageRes = (await browser.runtime.sendMessage({
+        action: 'GET_PAGE_JOB_CONTEXT',
+      })) as
+        | {
+            success?: boolean;
+            context?: {
+              jobUrl?: string;
+              companyName?: string | null;
+              jobTitle?: string | null;
+            };
+          }
+        | undefined;
+      if (!pageRes?.success || !pageRes.context?.jobUrl) {
+        return;
+      }
+      const backendRes = (await browser.runtime.sendMessage({
+        action: 'FETCH_CURRENT_JOB_CONTEXT',
+        payload: {
+          jobUrl: pageRes.context.jobUrl,
+          companyName: pageRes.context.companyName ?? null,
+          jobTitle: pageRes.context.jobTitle ?? null,
+        },
+      })) as
+        | {
+            success?: boolean;
+            matchedJob?: MatchedPageJobSummary | null;
+            resumes?: Array<Record<string, unknown>>;
+            coverLetters?: Array<Record<string, unknown>>;
+          }
+        | undefined;
+      if (backendRes?.success) {
+        setMatchedPageJob(backendRes.matchedJob ?? null);
+        setTailoredResumes(backendRes.resumes ?? []);
+        setTailoredCoverLetters(backendRes.coverLetters ?? []);
+      }
+    } catch {
+      return;
+    } finally {
+      setIsLoadingJobContext(false);
+    }
+  }, [isConnected]);
+
+  useEffect(() => {
+    void loadActiveTabJobContext();
+  }, [loadActiveTabJobContext]);
+
+  const handleAutofillPage = async () => {
+    setIsFillingPage(true);
+    try {
+      const res = (await browser.runtime.sendMessage({
+        action: 'AUTOFILL_PAGE',
+      })) as
+        | { success?: boolean; filledCount?: number; error?: string }
+        | undefined;
+      if (!res?.success) {
+        onNotification(res?.error || 'Could not autofill this page', 'error');
+        return;
+      }
+      const filled = res.filledCount ?? 0;
+      onNotification(
+        filled > 0
+          ? `Autofilled ${filled} matching field${filled === 1 ? '' : 's'} on page`
+          : 'No empty matching fields found on page',
+        filled > 0 ? 'success' : 'error',
+      );
+    } catch {
+      onNotification('Failed communicating with active tab', 'error');
+    } finally {
+      setIsFillingPage(false);
+    }
+  };
+
+  const handleCapturePageAnswers = async () => {
+    setIsCapturingAnswers(true);
+    try {
+      const res = (await browser.runtime.sendMessage({
+        action: 'COLLECT_PAGE_ANSWERS',
+      })) as
+        | { success?: boolean; candidates?: CustomFormField[]; error?: string }
+        | undefined;
+      if (!res?.success) {
+        onNotification(res?.error || 'Could not read answers from page', 'error');
+        return;
+      }
+      const found = res.candidates ?? [];
+      if (found.length === 0) {
+        onNotification('No new filled answers found to save', 'success');
+        setCapturedAnswers([]);
+        return;
+      }
+      setCapturedAnswers(found);
+    } catch {
+      onNotification('Failed capturing answers from active tab', 'error');
+    } finally {
+      setIsCapturingAnswers(false);
+    }
+  };
+
+  const handleSaveCapturedAnswer = (candidate: CustomFormField) => {
+    const existing = [...(profile.customFields ?? [])];
+    const uniqueId = `${candidate.id}_${Date.now()}`;
+    const updatedProfile: QuickFillProfile = {
+      ...profile,
+      customFields: [...existing, { ...candidate, id: uniqueId }],
+    };
+    onProfileChange(updatedProfile);
+    onSaveProfile(updatedProfile);
+    setCapturedAnswers((prev) => prev.filter((item) => item.id !== candidate.id || item.value !== candidate.value));
+    onNotification(`Saved "${candidate.label}" to Vault & Trie`, 'success');
+  };
+
+  const handleApplicationStatusChange = async (newStatus: string) => {
+    if (!matchedPageJob) return;
+    try {
+      const res = (await browser.runtime.sendMessage({
+        action: 'UPDATE_APPLICATION_STATUS',
+        payload: {
+          jobId: matchedPageJob.jobId,
+          applicationId: matchedPageJob.applicationId,
+          status: newStatus,
+        },
+      })) as { success?: boolean; applicationId?: string; error?: string } | undefined;
+      if (!res?.success) {
+        onNotification(res?.error || 'Failed updating CRM status', 'error');
+        return;
+      }
+      setMatchedPageJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: newStatus,
+              applicationId: res.applicationId ?? prev.applicationId,
+            }
+          : null,
+      );
+      onNotification(`Marked CRM status as "${newStatus}"`, 'success');
+    } catch {
+      onNotification('Failed updating CRM status', 'error');
+    }
+  };
+
+  const handleDocumentAction = async (
+    kind: 'resume' | 'cover_letter',
+    doc: Record<string, unknown>,
+    mode: 'attach' | 'download',
+  ) => {
+    const versionId = String(doc.id ?? '').trim();
+    if (!versionId) return;
+    const rawLabel = String(doc.label ?? (kind === 'resume' ? 'resume' : 'cover_letter'));
+    const safeName =
+      rawLabel.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || kind;
+    const fileName = `${safeName}.pdf`;
+    setBusyDocId(versionId);
+    try {
+      const pdfRes = (await browser.runtime.sendMessage({
+        action: 'FETCH_DOC_PDF',
+        payload: { kind, versionId },
+      })) as { success?: boolean; pdfBase64?: string; error?: string } | undefined;
+      if (!pdfRes?.success || !pdfRes.pdfBase64) {
+        onNotification(pdfRes?.error || 'Failed fetching PDF from Open-Overleaf', 'error');
+        return;
+      }
+
+      if (mode === 'attach') {
+        const injectRes = (await browser.runtime.sendMessage({
+          action: 'INJECT_RESUME_FILE',
+          payload: {
+            kind,
+            fileName,
+            base64Data: pdfRes.pdfBase64,
+          },
+        })) as { success?: boolean; error?: string } | undefined;
+        if (!injectRes?.success) {
+          onNotification(injectRes?.error || 'No file upload input found on page', 'error');
+          return;
+        }
+        onNotification(`Attached ${fileName} to application upload field`, 'success');
+      } else {
+        const link = document.createElement('a');
+        link.href = `data:application/pdf;base64,${pdfRes.pdfBase64}`;
+        link.download = fileName;
+        link.click();
+        onNotification(`Downloaded ${fileName}`, 'success');
+      }
+    } catch {
+      onNotification('Failed processing PDF document', 'error');
+    } finally {
+      setBusyDocId(null);
+    }
+  };
 
   const availableCategories = Array.from(
     new Set([
@@ -1438,6 +1647,174 @@ function VaultEditor({
           {showAddCustom ? 'Close' : '+ Add Field'}
         </button>
       </div>
+
+      <div style={{ display: 'flex', gap: '6px' }}>
+        <button
+          type="button"
+          onClick={handleAutofillPage}
+          disabled={isFillingPage}
+          style={{ ...secondaryButtonStyle, flex: 1, justifyContent: 'center' }}
+          title="Fill empty recognized fields on the current page (including iframes)"
+        >
+          {isFillingPage ? 'Filling...' : 'Fill Page'}
+        </button>
+        <button
+          type="button"
+          onClick={handleCapturePageAnswers}
+          disabled={isCapturingAnswers}
+          style={{ ...secondaryButtonStyle, flex: 1, justifyContent: 'center' }}
+          title="Capture newly typed answers on the page to save into Vault & Trie"
+        >
+          {isCapturingAnswers ? 'Scanning...' : 'Capture Answers'}
+        </button>
+      </div>
+
+      {capturedAnswers.length > 0 && (
+        <div style={quickFillCardEditingContainerStyle}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={quickFillCardLabelTextStyle}>
+              Save {capturedAnswers.length} New Page Answer{capturedAnswers.length === 1 ? '' : 's'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCapturedAnswers([])}
+              style={{ ...secondaryButtonStyle, padding: '2px 8px', fontSize: '11px' }}
+            >
+              Dismiss
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
+            {capturedAnswers.map((candidate) => (
+              <div
+                key={`${candidate.id}_${candidate.label}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  padding: '6px 8px',
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '6px',
+                  border: '1px solid #E2E8F0',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#191C1E', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {candidate.label}
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#45464D', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {candidate.value}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSaveCapturedAnswer(candidate)}
+                  style={{ ...copyEverythingButtonStyle, padding: '4px 10px', fontSize: '11px' }}
+                >
+                  Save
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isConnected && (matchedPageJob || tailoredResumes.length > 0 || tailoredCoverLetters.length > 0) && (
+        <div style={quickFillCardEditingContainerStyle}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <span style={quickFillCardLabelTextStyle}>
+              {matchedPageJob ? 'Matched Tab Job & Docs' : 'Tailored Documents'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadActiveTabJobContext()}
+              disabled={isLoadingJobContext}
+              style={{ ...secondaryButtonStyle, padding: '2px 8px', fontSize: '11px' }}
+              title="Re-check current browser tab"
+            >
+              {isLoadingJobContext ? '...' : 'Refresh'}
+            </button>
+          </div>
+          {matchedPageJob && (
+            <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#191C1E' }}>
+                {matchedPageJob.title} — {matchedPageJob.companyName}
+                {matchedPageJob.matchScore > 0 ? ` (${matchedPageJob.matchScore}%)` : ''}
+              </div>
+              <select
+                value={matchedPageJob.status}
+                onChange={(e) => void handleApplicationStatusChange((e.target as HTMLSelectElement).value)}
+                style={{ ...textInputStyle, padding: '5px 8px', fontSize: '11px' }}
+              >
+                <option value="unapplied">CRM: Unapplied</option>
+                <option value="bookmarked">CRM: Bookmarked</option>
+                <option value="applied">CRM: Applied</option>
+                <option value="interviewing">CRM: Interviewing</option>
+                <option value="offer">CRM: Offer</option>
+                <option value="rejected">CRM: Rejected</option>
+              </select>
+            </div>
+          )}
+          {(tailoredResumes.length > 0 || tailoredCoverLetters.length > 0) && (
+            <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {tailoredResumes.slice(0, 2).map((doc) => {
+                const docId = String(doc.id ?? '');
+                const label = String(doc.label ?? 'Resume');
+                return (
+                  <div key={docId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#191C1E', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                      CV: {label}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyDocId === docId}
+                      onClick={() => void handleDocumentAction('resume', doc, 'attach')}
+                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
+                    >
+                      Attach
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyDocId === docId}
+                      onClick={() => void handleDocumentAction('resume', doc, 'download')}
+                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
+                    >
+                      PDF
+                    </button>
+                  </div>
+                );
+              })}
+              {tailoredCoverLetters.slice(0, 1).map((doc) => {
+                const docId = String(doc.id ?? '');
+                const label = String(doc.label ?? 'Cover Letter');
+                return (
+                  <div key={docId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#191C1E', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                      CL: {label}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyDocId === docId}
+                      onClick={() => void handleDocumentAction('cover_letter', doc, 'attach')}
+                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
+                    >
+                      Attach
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyDocId === docId}
+                      onClick={() => void handleDocumentAction('cover_letter', doc, 'download')}
+                      style={{ ...secondaryButtonStyle, padding: '3px 7px', fontSize: '10.5px' }}
+                    >
+                      PDF
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {showAddCustom && (
         <div style={quickFillCardEditingContainerStyle}>

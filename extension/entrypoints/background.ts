@@ -422,63 +422,14 @@ function setupMessageListeners(): void {
 
       case 'INJECT_AT_CURSOR': {
         const textPayload = extensionMessage.payload?.text ?? '';
-        let targetTabId: number | null = null;
-
-        try {
-          const lastFocusedTabs = await browser.tabs.query({
-            active: true,
-            lastFocusedWindow: true,
-          });
-          const validFocusedTab = lastFocusedTabs.find(
-            (tab) =>
-              tab.id &&
-              !tab.url?.startsWith('chrome-extension://') &&
-              !tab.url?.startsWith('moz-extension://'),
-          );
-          if (validFocusedTab?.id) {
-            targetTabId = validFocusedTab.id;
-          }
-        } catch {}
-
-        if (!targetTabId) {
-          try {
-            const currentTabs = await browser.tabs.query({
-              active: true,
-              currentWindow: true,
-            });
-            const validCurrentTab = currentTabs.find(
-              (tab) =>
-                tab.id &&
-                !tab.url?.startsWith('chrome-extension://') &&
-                !tab.url?.startsWith('moz-extension://'),
-            );
-            if (validCurrentTab?.id) {
-              targetTabId = validCurrentTab.id;
-            }
-          } catch {}
-        }
-
-        if (!targetTabId) {
-          try {
-            const allActiveTabs = await browser.tabs.query({ active: true });
-            const validActiveTab = allActiveTabs.find(
-              (tab) =>
-                tab.id &&
-                !tab.url?.startsWith('chrome-extension://') &&
-                !tab.url?.startsWith('moz-extension://'),
-            );
-            if (validActiveTab?.id) {
-              targetTabId = validActiveTab.id;
-            }
-          } catch {}
-        }
-
+        const targetTabId = await resolveActiveWebTabId();
         if (targetTabId) {
           try {
-            return await browser.tabs.sendMessage(targetTabId, {
+            const response = await browser.tabs.sendMessage(targetTabId, {
               action: 'INJECT_AT_CURSOR',
               payload: { text: textPayload },
             });
+            return response ?? { success: false, error: 'No focused text field found' };
           } catch {
             return { success: false, error: 'Could not communicate with tab' };
           }
@@ -486,8 +437,89 @@ function setupMessageListeners(): void {
         return { success: false, error: 'No active web tab found' };
       }
 
+      case 'AUTOFILL_PAGE':
+      case 'COLLECT_PAGE_ANSWERS':
+      case 'GET_PAGE_JOB_CONTEXT':
+      case 'INJECT_RESUME_FILE': {
+        const targetTabId = await resolveActiveWebTabId();
+        if (!targetTabId) {
+          return { success: false, error: 'No active web tab found' };
+        }
+        try {
+          const response = await browser.tabs.sendMessage(targetTabId, extensionMessage);
+          if (response) {
+            return response;
+          }
+          if (extensionMessage.action === 'GET_PAGE_JOB_CONTEXT') {
+            const activeTab = await browser.tabs.get(targetTabId);
+            return {
+              success: true,
+              context: {
+                jobTitle: activeTab.title ?? null,
+                companyName: null,
+                jobUrl: activeTab.url ?? '',
+                isApplicationPage: false,
+              },
+            };
+          }
+          return { success: false, error: 'No fillable form controls found on active page' };
+        } catch {
+          return { success: false, error: 'Could not communicate with tab' };
+        }
+      }
+
+      case 'FETCH_CURRENT_JOB_CONTEXT': {
+        return await storageService.fetchCurrentJobAndDocsContext({
+          jobUrl: extensionMessage.payload.jobUrl,
+          companyName: extensionMessage.payload.companyName ?? null,
+          jobTitle: extensionMessage.payload.jobTitle ?? null,
+          isApplicationPage: false,
+        });
+      }
+
+      case 'UPDATE_APPLICATION_STATUS': {
+        return await storageService.upsertApplicationStatus(extensionMessage.payload);
+      }
+
+      case 'FETCH_DOC_PDF': {
+        return await storageService.fetchDocumentPdfBase64(
+          extensionMessage.payload.kind,
+          extensionMessage.payload.versionId
+        );
+      }
+
       default:
         return undefined;
     }
   });
+}
+
+async function resolveActiveWebTabId(): Promise<number | null> {
+  const isWebTab = (tab: browser.Tabs.Tab): boolean =>
+    Boolean(
+      tab.id &&
+        tab.url &&
+        !tab.url.startsWith('chrome-extension://') &&
+        !tab.url.startsWith('moz-extension://')
+    );
+
+  const queries: Array<browser.Tabs.QueryQueryInfoType> = [
+    { active: true, lastFocusedWindow: true },
+    { active: true, currentWindow: true },
+    { active: true },
+  ];
+
+  for (const queryInfo of queries) {
+    try {
+      const tabs = await browser.tabs.query(queryInfo);
+      const validTab = tabs.find(isWebTab);
+      if (validTab?.id) {
+        return validTab.id;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
 }
