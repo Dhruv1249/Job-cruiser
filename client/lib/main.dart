@@ -1074,7 +1074,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                                       }
                                       final job = jobs[index];
                                       final isSelected = _selectedJob?.jobId == job.jobId;
-                                      return _buildMatchItem(job, isSelected: isSelected, isAdmin: _isAdmin);
+                                      return _buildMatchItem(job, isSelected: isSelected);
                                     },
                                   ),
                       ),
@@ -1217,7 +1217,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                             );
                           }
                           final job = jobs[index];
-                          return _buildMatchItem(job, isAdmin: _isAdmin);
+                          return _buildMatchItem(job);
                         },
                       ),
           ),
@@ -1430,7 +1430,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildMatchItem(MatchedJob job, {bool isSelected = false, bool isAdmin = false}) {
+  Widget _buildMatchItem(MatchedJob job, {bool isSelected = false}) {
     final isHighMatch = job.matchScore >= 80;
 
     return InkWell(
@@ -1506,32 +1506,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                    if (isAdmin && job.aiModel.isNotEmpty) ...[
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppColors.secondary.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: AppColors.secondary.withValues(alpha: 0.25)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.smart_toy_outlined, size: 9, color: AppColors.secondary),
-                            const SizedBox(width: 2),
-                            Text(
-                              job.aiModel,
-                              style: const TextStyle(
-                                fontSize: 8.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.secondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
                     if (job.isNew) ...[
                       const SizedBox(width: 4),
                       Container(
