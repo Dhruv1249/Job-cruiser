@@ -39,8 +39,9 @@ const (
 	retryBackoffJitterFraction      = 0.55
 	maxOutputTokensPerBatch         = 90000
 	httpTimeoutDuration             = 10 * time.Minute
-	probeRetryDelaySeconds          = 60
-	maxProbeAttempts                = 3
+	defaultProbeTimeoutDuration     = 15 * time.Second
+	probeRetryDelaySeconds          = 10
+	maxProbeAttempts                = 2
 	defaultNvidiaThinkingMode       = "disabled"
 )
 
@@ -124,6 +125,7 @@ type NvidiaNimService struct {
 	tokenBucket                  chan struct{}
 	consecutiveFailures          atomic.Int64
 	ProbeRetryDelayDuration      time.Duration
+	ProbeTimeoutDuration         time.Duration
 }
 
 /*
@@ -519,6 +521,11 @@ func (s *NvidiaNimService) IsQueuePaused() bool {
 	return s.isQueuePaused
 }
 
+// HasAPIKey returns true when a non-empty NVIDIA API key is configured.
+func (s *NvidiaNimService) HasAPIKey() bool {
+	return s != nil && strings.TrimSpace(s.APIKey) != ""
+}
+
 // IsPipelinePermanentlyStopped returns true if the matching pipeline has been permanently shut down.
 func (s *NvidiaNimService) IsPipelinePermanentlyStopped() bool {
 	s.queueMutex.RLock()
@@ -629,13 +636,21 @@ func (s *NvidiaNimService) EvaluatePendingForAllUsersWithResult(ctx context.Cont
 
 	pendingJobs, errJobs := fetchRecentUnevaluatedJobs(ctx, s.DB)
 	if errJobs != nil || len(pendingJobs) == 0 {
+		allUsersSucceeded := true
 		for _, profile := range userProfiles {
 			unmatchedJobs, errUnmatched := fetchUnmatchedJobsForSingleUser(ctx, s.DB, profile.UserID)
 			if errUnmatched == nil && len(unmatchedJobs) > 0 {
-				s.EvaluateForSingleUserWithResult(ctx, profile.UserID)
+				if !s.EvaluateForSingleUserWithResult(ctx, profile.UserID) {
+					allUsersSucceeded = false
+				}
 			}
 		}
-		return true
+		return allUsersSucceeded
+	}
+
+	if !s.ProbeHealth(ctx) {
+		log.Println("[NvidiaNimService] Health probe failed; aborting NVIDIA NIM evaluation pass.")
+		return false
 	}
 
 	cfg := s.effectiveConfig()
@@ -748,6 +763,11 @@ func (s *NvidiaNimService) EvaluateForSingleUserWithResult(ctx context.Context, 
 		return true
 	}
 
+	if !s.ProbeHealth(ctx) {
+		log.Printf("[NvidiaNimService] Health probe failed; aborting NVIDIA NIM evaluation for user %s.", targetUserID)
+		return false
+	}
+
 	cfg := s.effectiveConfig()
 	jobBatches := buildMultiJobTokenBatchesWithLimits(ctx, unmatchedJobs, CalculateNvidiaJobBatchTokenBudget([]UserProfileData{*profile}), cfg.MaxJobsPerBatch, cfg.MaxDescLength)
 	evaluatedJobIDs := make(map[string]bool)
@@ -803,6 +823,24 @@ func (s *NvidiaNimService) EvaluateForSingleUserWithResult(ctx context.Context, 
 	return !hasCircuitBroken.Load()
 }
 
+func (s *NvidiaNimService) effectiveProbeTimeout() time.Duration {
+	if s.ProbeTimeoutDuration > 0 {
+		return s.ProbeTimeoutDuration
+	}
+	configuredTimeout := time.Duration(s.effectiveConfig().HTTPTimeoutSeconds) * time.Second
+	if configuredTimeout > 0 && configuredTimeout < defaultProbeTimeoutDuration {
+		return configuredTimeout
+	}
+	return defaultProbeTimeoutDuration
+}
+
+func (s *NvidiaNimService) effectiveProbeRetryDelay() time.Duration {
+	if s.ProbeRetryDelayDuration > 0 {
+		return s.ProbeRetryDelayDuration
+	}
+	return time.Duration(probeRetryDelaySeconds) * time.Second
+}
+
 // ProbeHealth verifies that NVIDIA NIM is reachable and generating valid output with a lightweight test prompt.
 func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 	if s.IsPipelinePermanentlyStopped() || s.APIKey == "" {
@@ -830,6 +868,9 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		},
 	}
 
+	probeTimeout := s.effectiveProbeTimeout()
+	retryDelay := s.effectiveProbeRetryDelay()
+
 	for attempt := 1; attempt <= maxProbeAttempts; attempt++ {
 		select {
 		case <-s.tokenBucket:
@@ -847,7 +888,7 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 			return false
 		}
 
-		probeCtx, cancelProbe := context.WithTimeout(ctx, time.Duration(s.effectiveConfig().HTTPTimeoutSeconds)*time.Second)
+		probeCtx, cancelProbe := context.WithTimeout(ctx, probeTimeout)
 		httpRequest, errReq := http.NewRequestWithContext(probeCtx, http.MethodPost, s.Endpoint, bytes.NewBuffer(jsonBytes))
 		if errReq != nil {
 			cancelProbe()
@@ -865,9 +906,9 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 			log.Printf("[NvidiaNimProbe] Probe network error after %v (Attempt %d/%d): %v",
 				time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, errDo)
 			if attempt < maxProbeAttempts {
-				log.Printf("[NvidiaNimProbe] Retrying probe in %d seconds (fixed 1m retry)...", probeRetryDelaySeconds)
+				log.Printf("[NvidiaNimProbe] Retrying probe in %v...", retryDelay)
 				select {
-				case <-time.After(time.Duration(probeRetryDelaySeconds) * time.Second):
+				case <-time.After(retryDelay):
 				case <-ctx.Done():
 					return false
 				}
@@ -889,13 +930,9 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 			log.Printf("[NvidiaNimProbe] Probe returned HTTP %d after %v (Attempt %d/%d): %s",
 				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, string(bodyBytes))
 			if attempt < maxProbeAttempts {
-				delay := s.ProbeRetryDelayDuration
-				if delay <= 0 {
-					delay = time.Duration(probeRetryDelaySeconds) * time.Second
-				}
-				log.Printf("[NvidiaNimProbe] Retrying probe in %v (fixed 1m retry)...", delay)
+				log.Printf("[NvidiaNimProbe] Retrying probe in %v...", retryDelay)
 				select {
-				case <-time.After(delay):
+				case <-time.After(retryDelay):
 				case <-ctx.Done():
 					return false
 				}
@@ -921,13 +958,9 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		log.Printf("[NvidiaNimProbe] Unexpected probe response content (Attempt %d/%d): %s",
 			attempt, maxProbeAttempts, string(bodyBytes))
 		if attempt < maxProbeAttempts {
-			delay := s.ProbeRetryDelayDuration
-			if delay <= 0 {
-				delay = time.Duration(probeRetryDelaySeconds) * time.Second
-			}
-			log.Printf("[NvidiaNimProbe] Retrying probe in %v (fixed 1m retry)...", delay)
+			log.Printf("[NvidiaNimProbe] Retrying probe in %v...", retryDelay)
 			select {
-			case <-time.After(delay):
+			case <-time.After(retryDelay):
 			case <-ctx.Done():
 				return false
 			}

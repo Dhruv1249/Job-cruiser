@@ -211,6 +211,11 @@ func parseConfiguredRateLimitDuration() time.Duration {
 	return 0
 }
 
+// HasAPIKey returns true when a non-empty Gemini API key is configured.
+func (s *GeminiBatchMatchService) HasAPIKey() bool {
+	return s != nil && strings.TrimSpace(s.APIKey) != ""
+}
+
 // PauseQueue halts background batch evaluation dispatches.
 func (s *GeminiBatchMatchService) PauseQueue() {
 	s.queueMutex.Lock()

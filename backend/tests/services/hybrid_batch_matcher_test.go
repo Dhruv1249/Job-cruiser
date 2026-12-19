@@ -314,3 +314,151 @@ func TestResolveEffectiveMatchCutoffAndDealbreakers(t *testing.T) {
 		t.Fatalf("expected dealbreaker keyword to cap score <= 10 and set IsMatched=false, got score=%d isMatched=%v", result.MatchScore, result.IsMatched)
 	}
 }
+
+type mockNvidiaMatchEngine struct {
+	apiKey          string
+	stopped         bool
+	allResult       bool
+	singleResult    bool
+	allCallCount    atomic.Int64
+	singleCallCount atomic.Int64
+}
+
+func (m *mockNvidiaMatchEngine) HasAPIKey() bool {
+	return m.apiKey != ""
+}
+
+func (m *mockNvidiaMatchEngine) IsPipelinePermanentlyStopped() bool {
+	return m.stopped
+}
+
+func (m *mockNvidiaMatchEngine) SetPipelinePermanentlyStopped(stopped bool) {
+	m.stopped = stopped
+}
+
+func (m *mockNvidiaMatchEngine) ResetPipeline() {
+	m.stopped = false
+}
+
+func (m *mockNvidiaMatchEngine) EvaluatePendingForAllUsersWithResult(ctx context.Context) bool {
+	m.allCallCount.Add(1)
+	return m.allResult
+}
+
+func (m *mockNvidiaMatchEngine) EvaluateForSingleUserWithResult(ctx context.Context, targetUserID string) bool {
+	m.singleCallCount.Add(1)
+	return m.singleResult
+}
+
+type mockGeminiMatchEngine struct {
+	apiKey          string
+	stopped         bool
+	allCallCount    atomic.Int64
+	singleCallCount atomic.Int64
+}
+
+func (m *mockGeminiMatchEngine) HasAPIKey() bool {
+	return m.apiKey != ""
+}
+
+func (m *mockGeminiMatchEngine) IsPipelinePermanentlyStopped() bool {
+	return m.stopped
+}
+
+func (m *mockGeminiMatchEngine) ResetPipeline() {
+	m.stopped = false
+}
+
+func (m *mockGeminiMatchEngine) EvaluatePendingForAllUsers(ctx context.Context) {
+	m.allCallCount.Add(1)
+}
+
+func (m *mockGeminiMatchEngine) EvaluateForSingleUser(ctx context.Context, targetUserID string) {
+	m.singleCallCount.Add(1)
+}
+
+/*
+TestHybridBatchMatchServiceFallbackOnNvidiaFailure verifies hybrid and nvidia_nim modes fall back to Gemini on NIM failure and respect gemini primary mode.
+*/
+func TestHybridBatchMatchServiceFallbackOnNvidiaFailure(t *testing.T) {
+	for _, provider := range []string{"hybrid", "nvidia_nim", ""} {
+		t.Run("fallback_"+provider, func(t *testing.T) {
+			t.Setenv("PRIMARY_AI_PROVIDER", provider)
+			nimMock := &mockNvidiaMatchEngine{apiKey: "nim-key", allResult: false, singleResult: false}
+			geminiMock := &mockGeminiMatchEngine{apiKey: "gemini-key"}
+			hybridService := services.NewHybridBatchMatchServiceWithEngines(nimMock, geminiMock)
+
+			hybridService.EvaluatePendingForAllUsers(context.Background())
+			hybridService.EvaluateForSingleUser(context.Background(), "user-123")
+
+			if nimMock.allCallCount.Load() != 1 || nimMock.singleCallCount.Load() != 1 {
+				t.Fatalf("expected NIM engine to be attempted once per pass, got all=%d single=%d", nimMock.allCallCount.Load(), nimMock.singleCallCount.Load())
+			}
+			if geminiMock.allCallCount.Load() != 1 || geminiMock.singleCallCount.Load() != 1 {
+				t.Fatalf("expected Gemini fallback to run once per pass when NIM failed, got all=%d single=%d", geminiMock.allCallCount.Load(), geminiMock.singleCallCount.Load())
+			}
+		})
+
+		t.Run("nim_success_skips_gemini_"+provider, func(t *testing.T) {
+			t.Setenv("PRIMARY_AI_PROVIDER", provider)
+			nimMock := &mockNvidiaMatchEngine{apiKey: "nim-key", allResult: true, singleResult: true}
+			geminiMock := &mockGeminiMatchEngine{apiKey: "gemini-key"}
+			hybridService := services.NewHybridBatchMatchServiceWithEngines(nimMock, geminiMock)
+
+			hybridService.EvaluatePendingForAllUsers(context.Background())
+			hybridService.EvaluateForSingleUser(context.Background(), "user-123")
+
+			if nimMock.allCallCount.Load() != 1 || nimMock.singleCallCount.Load() != 1 {
+				t.Fatalf("expected NIM engine to run once per pass, got all=%d single=%d", nimMock.allCallCount.Load(), nimMock.singleCallCount.Load())
+			}
+			if geminiMock.allCallCount.Load() != 0 || geminiMock.singleCallCount.Load() != 0 {
+				t.Fatalf("expected Gemini fallback NOT to run when NIM succeeded, got all=%d single=%d", geminiMock.allCallCount.Load(), geminiMock.singleCallCount.Load())
+			}
+		})
+	}
+
+	t.Run("gemini_primary_falls_back_to_nim_when_gemini_inactive", func(t *testing.T) {
+		t.Setenv("PRIMARY_AI_PROVIDER", "gemini")
+		nimMock := &mockNvidiaMatchEngine{apiKey: "nim-key", allResult: true, singleResult: true}
+		geminiMock := &mockGeminiMatchEngine{apiKey: ""}
+		hybridService := services.NewHybridBatchMatchServiceWithEngines(nimMock, geminiMock)
+
+		hybridService.EvaluatePendingForAllUsers(context.Background())
+		hybridService.EvaluateForSingleUser(context.Background(), "user-123")
+
+		if nimMock.allCallCount.Load() != 1 || nimMock.singleCallCount.Load() != 1 {
+			t.Fatalf("expected NIM fallback when Gemini has no API key, got all=%d single=%d", nimMock.allCallCount.Load(), nimMock.singleCallCount.Load())
+		}
+	})
+}
+
+/*
+TestNvidiaNimServiceProbeHealthTimeoutFailsFast verifies ProbeHealth aborts promptly on hung connections using ProbeTimeoutDuration.
+*/
+func TestNvidiaNimServiceProbeHealthTimeoutFailsFast(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		select {
+		case <-time.After(250 * time.Millisecond):
+			writer.WriteHeader(http.StatusOK)
+		case <-request.Context().Done():
+		}
+	}))
+	defer mockServer.Close()
+
+	nvidiaService := services.NewNvidiaNimService(nil, "test-api-key")
+	nvidiaService.Endpoint = mockServer.URL
+	nvidiaService.ProbeTimeoutDuration = 30 * time.Millisecond
+	nvidiaService.ProbeRetryDelayDuration = time.Millisecond
+	nvidiaService.FillTokenBucketForTest()
+
+	startTime := time.Now()
+	probeSuccess := nvidiaService.ProbeHealth(context.Background())
+	elapsed := time.Since(startTime)
+
+	if probeSuccess {
+		t.Fatalf("expected ProbeHealth to return false on timed-out server")
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected ProbeHealth to fail fast under 1s, took %v", elapsed)
+	}
+}
