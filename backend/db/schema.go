@@ -503,6 +503,23 @@ var schemaQueries = []string{
 	`CREATE INDEX IF NOT EXISTS idx_jobs_employment_type_scraped ON jobs(employment_type, scraped_at DESC) WHERE employment_type IS NOT NULL;`,
 	`CREATE INDEX IF NOT EXISTS idx_jobs_salary_usd ON jobs(salary_min_usd) WHERE salary_min_usd IS NOT NULL;`,
 	`CREATE INDEX IF NOT EXISTS idx_jobs_inferred_yoe ON jobs(inferred_required_yoe) WHERE inferred_required_yoe IS NOT NULL;`,
+	`CREATE TABLE IF NOT EXISTS job_sources (
+		source TEXT PRIMARY KEY,
+		total_jobs BIGINT NOT NULL DEFAULT 0,
+		first_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+		last_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+	);`,
+	`DO $$
+	BEGIN
+		IF NOT EXISTS (SELECT 1 FROM job_sources LIMIT 1) THEN
+			INSERT INTO job_sources (source, total_jobs, first_seen_at, last_seen_at)
+			SELECT LOWER(TRIM(source)), COUNT(*)::bigint, COALESCE(MIN(scraped_at), CURRENT_TIMESTAMP), COALESCE(MAX(scraped_at), CURRENT_TIMESTAMP)
+			FROM jobs
+			WHERE COALESCE(TRIM(source), '') <> ''
+			GROUP BY LOWER(TRIM(source))
+			ON CONFLICT (source) DO NOTHING;
+		END IF;
+	END $$;`,
 }
 
 // InitSchema executes the queries in sequence.

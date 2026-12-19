@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../models/job_filter_state.dart';
+import '../models/job_source_option.dart';
 import '../services/api_service.dart';
 import '../utils/currency_converter.dart';
 
@@ -11,11 +12,13 @@ class JobFilterDialog extends StatefulWidget {
     required this.initialFilterState,
     required this.onApply,
     this.fxRates = const {},
+    this.availableSources = const [],
   });
 
   final JobFilterState initialFilterState;
   final ValueChanged<JobFilterState> onApply;
   final Map<String, double> fxRates;
+  final List<JobSourceOption> availableSources;
 
   /// Shows the filter interface adaptively as a modal dialog on wide screens and a bottom sheet on mobile.
   static Future<void> show(
@@ -23,6 +26,7 @@ class JobFilterDialog extends StatefulWidget {
     required JobFilterState currentState,
     required ValueChanged<JobFilterState> onApply,
     Map<String, double> fxRates = const {},
+    List<JobSourceOption> availableSources = const [],
   }) async {
     final screenWidth = MediaQuery.of(context).size.width;
     if (screenWidth >= 768) {
@@ -35,6 +39,7 @@ class JobFilterDialog extends StatefulWidget {
             child: JobFilterDialog(
               initialFilterState: currentState,
               fxRates: fxRates,
+              availableSources: availableSources,
               onApply: (updated) {
                 onApply(updated);
                 Navigator.of(dialogContext).pop();
@@ -61,6 +66,7 @@ class JobFilterDialog extends StatefulWidget {
             child: JobFilterDialog(
               initialFilterState: currentState,
               fxRates: fxRates,
+              availableSources: availableSources,
               onApply: (updated) {
                 onApply(updated);
                 Navigator.of(sheetContext).pop();
@@ -93,6 +99,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
   late String _salaryCurrency;
   late String _salaryPeriod;
   late Map<String, double> _fxRates;
+  late List<JobSourceOption> _availableSources;
   late bool _salaryDisclosedOnly;
   late int? _maxRequiredYoE;
   late bool _easyApplyOnly;
@@ -124,6 +131,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     _fxRates = widget.fxRates.isNotEmpty
         ? Map<String, double>.from(widget.fxRates)
         : Map<String, double>.from(CurrencyConverter.defaultFallbackRates);
+    _availableSources = List<JobSourceOption>.from(widget.availableSources);
     _salaryCurrency = initial.salaryCurrency.trim().isNotEmpty ? initial.salaryCurrency.toUpperCase() : 'USD';
     _salaryPeriod = CurrencyConverter.supportedPeriods.contains(initial.salaryPeriod.toLowerCase())
         ? initial.salaryPeriod.toLowerCase()
@@ -140,6 +148,9 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     if (widget.fxRates.isEmpty) {
       _loadFXRates();
     }
+    if (widget.availableSources.isEmpty) {
+      _loadAvailableSources();
+    }
 
     final isPreset = _recencyPresets.contains(_recencyHours);
     final initialText = (!isPreset && _recencyHours != null && _recencyHours! > 0)
@@ -152,6 +163,12 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
     final liveRates = await ApiService().fetchCurrencyRates();
     if (!mounted || liveRates.isEmpty) return;
     setState(() => _fxRates = liveRates);
+  }
+
+  Future<void> _loadAvailableSources() async {
+    final liveSources = await ApiService().fetchJobSources();
+    if (!mounted || liveSources.isEmpty) return;
+    setState(() => _availableSources = liveSources);
   }
 
   @override
@@ -694,33 +711,21 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
   }
 
   Widget _buildSourceSelector() {
-    final sources = [
-      {'key': 'all', 'label': 'All Sources'},
-      {'key': 'linkedin', 'label': 'LinkedIn'},
-      {'key': 'indeed', 'label': 'Indeed'},
-      {'key': 'oracle_cloud', 'label': 'Oracle Cloud (JPMC)'},
-      {'key': 'google_careers', 'label': 'Google Careers'},
-      {'key': 'amazon', 'label': 'Amazon'},
-      {'key': 'greenhouse', 'label': 'Greenhouse'},
-      {'key': 'lever', 'label': 'Lever'},
-      {'key': 'ashby', 'label': 'Ashby'},
-      {'key': 'dice', 'label': 'Dice'},
-      {'key': 'hn_hiring', 'label': 'Hacker News'},
-      {'key': 'remoteok', 'label': 'RemoteOK'},
-      {'key': 'weworkremotely', 'label': 'WeWorkRemotely'},
-      {'key': 'yc_startup', 'label': 'YC Startups'},
-      {'key': 'smartrecruiters', 'label': 'SmartRecruiters'},
-      {'key': 'themuse', 'label': 'The Muse'},
-      {'key': 'himalayas', 'label': 'Himalayas'},
+    final sources = <JobSourceOption>[
+      const JobSourceOption(key: 'all', label: 'All Sources'),
+      ...JobSourceOption.resolveOptions(
+        availableSources: _availableSources,
+        selectedSource: _source,
+      ),
     ];
 
     return Wrap(
       spacing: 8,
       runSpacing: 8,
-      children: sources.map((s) {
-        final isSelected = _source == s['key'];
+      children: sources.map((sourceOption) {
+        final isSelected = _source == sourceOption.key;
         return ChoiceChip(
-          label: Text(s['label']!),
+          label: Text(sourceOption.label),
           selected: isSelected,
           selectedColor: AppColors.primary,
           labelStyle: TextStyle(
@@ -730,7 +735,7 @@ class _JobFilterDialogState extends State<JobFilterDialog> {
           ),
           onSelected: (selected) {
             if (selected) {
-              setState(() => _source = s['key']!);
+              setState(() => _source = sourceOption.key);
             }
           },
         );

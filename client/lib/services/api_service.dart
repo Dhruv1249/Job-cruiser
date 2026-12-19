@@ -5,6 +5,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logger/logger.dart';
 import '../models/job.dart';
+import '../models/job_source_option.dart';
 import '../models/application.dart';
 import '../models/scraper_telemetry_models.dart';
 import 'fcm_service.dart';
@@ -25,6 +26,10 @@ class ApiService {
   static String? _lastRegisteredFcmToken;
   static DateTime? _lastFcmRegisteredAt;
   static const Duration _fcmRegistrationCooldown = Duration(seconds: 60);
+  static Future<List<JobSourceOption>>? _inFlightJobSourcesFuture;
+  static List<JobSourceOption>? _cachedJobSources;
+  static DateTime? _cachedJobSourcesAt;
+  static const Duration _jobSourcesCacheTtl = Duration(minutes: 5);
 
   /// Returns whether the current authenticated user has master admin privileges.
   static bool get isMasterAdmin => _cachedIsMasterAdmin;
@@ -41,7 +46,7 @@ class ApiService {
     if (compileTimeUrl.isNotEmpty) {
       return compileTimeUrl;
     }
-    final envUrl = dotenv.env['API_BASE_URL'];
+    final envUrl = dotenv.isInitialized ? dotenv.env['API_BASE_URL'] : null;
     if (envUrl != null && envUrl.isNotEmpty) {
       return envUrl;
     }
@@ -763,6 +768,45 @@ class ApiService {
       _logger.e(e);
       return null;
     }
+  }
+
+  /// Fetches all known job sources from the backend summary table for filter menus.
+  Future<List<JobSourceOption>> fetchJobSources({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedJobSources != null &&
+        _cachedJobSourcesAt != null &&
+        DateTime.now().difference(_cachedJobSourcesAt!) < _jobSourcesCacheTtl) {
+      return _cachedJobSources!;
+    }
+    if (!forceRefresh && _inFlightJobSourcesFuture != null) {
+      return _inFlightJobSourcesFuture!;
+    }
+
+    final future = () async {
+      try {
+        final response = await _dio.get('/jobs/sources');
+        final data = response.data;
+        if (response.statusCode == 200 && data is Map && data['sources'] is List) {
+          final parsed = (data['sources'] as List)
+              .whereType<Map>()
+              .map((entry) => JobSourceOption.fromJson(Map<String, dynamic>.from(entry)))
+              .where((item) => item.key.isNotEmpty)
+              .toList();
+          _cachedJobSources = parsed;
+          _cachedJobSourcesAt = DateTime.now();
+          return parsed;
+        }
+        return _cachedJobSources ?? const <JobSourceOption>[];
+      } catch (e) {
+        _logger.e(e);
+        return _cachedJobSources ?? const <JobSourceOption>[];
+      } finally {
+        _inFlightJobSourcesFuture = null;
+      }
+    }();
+
+    _inFlightJobSourcesFuture = future;
+    return future;
   }
 
   /// Fetches active USD-based FX conversion rates for salary comparison UI.

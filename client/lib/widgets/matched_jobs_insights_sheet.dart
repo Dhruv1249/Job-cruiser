@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../models/job_filter_state.dart';
+import '../models/job_source_option.dart';
 
 /// Compact interactive analytics strip displayed above matched jobs feed.
 class MatchedJobsStatsStrip extends StatelessWidget {
@@ -336,7 +337,7 @@ class MatchedJobsInsightsSheet extends StatelessWidget {
                         final count = (item['count'] as num?)?.toInt() ?? 0;
                         final elite = (item['elite_count'] as num?)?.toInt() ?? 0;
                         return ActionChip(
-                          label: Text('$src: $count ($elite 80%+)'),
+                          label: Text('${JobSourceOption.formatSourceLabel(src)}: $count ($elite 80%+)'),
                           onPressed: () => onApplyFilter(JobFilterState(source: src)),
                         );
                       }).toList(),

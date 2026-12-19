@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../main.dart' show AppColors;
 import '../models/job_filter_state.dart';
+import '../models/job_source_option.dart';
 import 'app_popup_menu_button.dart';
 
 /// Compact, horizontal quick filter chip bar with mouse wheel, drag, and arrow navigation scrolling support.
@@ -11,11 +12,13 @@ class JobFilterBar extends StatefulWidget {
     required this.filterState,
     required this.onFilterChanged,
     required this.onOpenFilterDialog,
+    this.availableSources = const [],
   });
 
   final JobFilterState filterState;
   final ValueChanged<JobFilterState> onFilterChanged;
   final VoidCallback onOpenFilterDialog;
+  final List<JobSourceOption> availableSources;
 
   @override
   State<JobFilterBar> createState() => _JobFilterBarState();
@@ -601,31 +604,14 @@ class _JobFilterBarState extends State<JobFilterBar> {
 
   Widget _buildSourceChip() {
     final isSourceActive = widget.filterState.source != 'all' && widget.filterState.source.isNotEmpty;
-    final Map<String, String> sourceLabels = {
-      'all': 'All Sources',
-      'linkedin': 'LinkedIn',
-      'indeed': 'Indeed',
-      'oracle_cloud': 'Oracle HCM',
-      'google_careers': 'Google',
-      'amazon': 'Amazon',
-      'greenhouse': 'Greenhouse',
-      'lever': 'Lever',
-      'ashby': 'Ashby',
-      'dice': 'Dice',
-      'hn_hiring': 'Hacker News',
-      'remoteok': 'RemoteOK',
-      'weworkremotely': 'WeWorkRemotely',
-      'yc_startup': 'YC Startups',
-      'smartrecruiters': 'SmartRecruiters',
-      'workday': 'Workday',
-      'icims': 'iCIMS',
-      'successfactors': 'SuccessFactors',
-      'themuse': 'The Muse',
-      'himalayas': 'Himalayas',
-    };
-
-    final displayLabel = sourceLabels[widget.filterState.source.toLowerCase()] ??
-        (widget.filterState.source == 'all' ? 'All Sources' : widget.filterState.source);
+    final resolvedSources = JobSourceOption.resolveOptions(
+      availableSources: widget.availableSources,
+      selectedSource: widget.filterState.source,
+    );
+    final displayLabel = JobSourceOption.resolveLabel(
+      widget.filterState.source,
+      widget.availableSources,
+    );
 
     return AppPopupMenuButton<String>(
       tooltip: 'Filter by job source',
@@ -643,30 +629,17 @@ class _JobFilterBarState extends State<JobFilterBar> {
           widget.onFilterChanged(widget.filterState.copyWith(source: selectedSource));
         }
       },
-      itemBuilder: (context) => const [
-        PopupMenuItem(value: 'all', child: Text('All Sources')),
-        PopupMenuDivider(),
-        PopupMenuItem(value: 'linkedin', child: Text('LinkedIn')),
-        PopupMenuItem(value: 'indeed', child: Text('Indeed')),
-        PopupMenuItem(value: 'oracle_cloud', child: Text('Oracle Cloud HCM')),
-        PopupMenuItem(value: 'google_careers', child: Text('Google Careers')),
-        PopupMenuItem(value: 'amazon', child: Text('Amazon')),
-        PopupMenuItem(value: 'greenhouse', child: Text('Greenhouse')),
-        PopupMenuItem(value: 'lever', child: Text('Lever')),
-        PopupMenuItem(value: 'ashby', child: Text('Ashby')),
-        PopupMenuItem(value: 'workday', child: Text('Workday')),
-        PopupMenuItem(value: 'icims', child: Text('iCIMS')),
-        PopupMenuItem(value: 'successfactors', child: Text('SAP SuccessFactors')),
-        PopupMenuItem(value: 'smartrecruiters', child: Text('SmartRecruiters')),
-        PopupMenuItem(value: 'dice', child: Text('Dice')),
-        PopupMenuItem(value: 'hn_hiring', child: Text('Hacker News')),
-        PopupMenuItem(value: 'remoteok', child: Text('RemoteOK')),
-        PopupMenuItem(value: 'weworkremotely', child: Text('WeWorkRemotely')),
-        PopupMenuItem(value: 'yc_startup', child: Text('YC Startups')),
-        PopupMenuItem(value: 'themuse', child: Text('The Muse')),
-        PopupMenuItem(value: 'himalayas', child: Text('Himalayas')),
-        PopupMenuDivider(),
-        PopupMenuItem(value: 'custom', child: Text('More Filters...')),
+      itemBuilder: (context) => [
+        const PopupMenuItem(value: 'all', child: Text('All Sources')),
+        const PopupMenuDivider(),
+        ...resolvedSources.map(
+          (sourceOption) => PopupMenuItem(
+            value: sourceOption.key,
+            child: Text(sourceOption.label),
+          ),
+        ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(value: 'custom', child: Text('More Filters...')),
       ],
       child: Container(
         height: 32,

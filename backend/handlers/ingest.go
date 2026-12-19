@@ -354,6 +354,10 @@ func (h *IngestHandler) IngestRaw(c *gin.Context) {
 		}
 	}
 
+	if sourceErr := upsertJobSources(ctx, tx, batchSourceAdded); sourceErr != nil {
+		log.Printf("IngestRaw: failed to upsert job_sources: %v", sourceErr)
+	}
+
 	var existingSourcesJSON, existingCompaniesJSON []byte
 	_ = tx.QueryRow(ctx, `SELECT COALESCE(sources_hit, '{}'::jsonb), COALESCE(companies_hit, '[]'::jsonb) FROM scraper_runs WHERE id = $1`, req.RunID).Scan(&existingSourcesJSON, &existingCompaniesJSON)
 
@@ -1178,4 +1182,60 @@ func (h *IngestHandler) EnrichJobDescriptions(c *gin.Context) {
 		"message":       "Descriptions updated successfully",
 		"updated_count": len(updatedIDs),
 	})
+}
+
+/*
+BuildJobSourceUpsertArgs normalizes, deduplicates, and sorts source counts for bulk job_sources upserts.
+*/
+func BuildJobSourceUpsertArgs(sourceCounts map[string]int) ([]string, []int64) {
+	if len(sourceCounts) == 0 {
+		return []string{}, []int64{}
+	}
+	aggregated := make(map[string]int64, len(sourceCounts))
+	for rawSource, count := range sourceCounts {
+		normalized := strings.ToLower(strings.TrimSpace(rawSource))
+		if normalized == "" || count <= 0 {
+			continue
+		}
+		aggregated[normalized] += int64(count)
+	}
+	if len(aggregated) == 0 {
+		return []string{}, []int64{}
+	}
+
+	keys := make([]string, 0, len(aggregated))
+	for key := range aggregated {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	counts := make([]int64, len(keys))
+	for i, key := range keys {
+		counts[i] = aggregated[key]
+	}
+	return keys, counts
+}
+
+func upsertJobSources(ctx context.Context, tx pgx.Tx, sourceCounts map[string]int) error {
+	keys, counts := BuildJobSourceUpsertArgs(sourceCounts)
+	if len(keys) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `SAVEPOINT sp_job_sources`); err != nil {
+		return err
+	}
+	query := `
+		INSERT INTO job_sources (source, total_jobs, first_seen_at, last_seen_at)
+		SELECT s, c, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+		FROM unnest($1::text[], $2::bigint[]) AS batch(s, c)
+		ON CONFLICT (source) DO UPDATE SET
+			total_jobs = job_sources.total_jobs + EXCLUDED.total_jobs,
+			last_seen_at = CURRENT_TIMESTAMP;
+	`
+	if _, err := tx.Exec(ctx, query, keys, counts); err != nil {
+		_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_job_sources`)
+		return err
+	}
+	_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT sp_job_sources`)
+	return nil
 }

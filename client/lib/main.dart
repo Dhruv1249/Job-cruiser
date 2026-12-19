@@ -14,6 +14,7 @@ import 'tracker.dart';
 import 'screens/quick_fill_screen.dart';
 import 'models/job.dart';
 import 'models/job_filter_state.dart';
+import 'models/job_source_option.dart';
 import 'services/api_service.dart';
 import 'services/fcm_service.dart';
 import 'services/update_checker_service.dart';
@@ -547,6 +548,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   bool _updateBannerDismissed = false;
   bool _isAdmin = ApiService.isMasterAdmin;
   Map<String, double> _fxRates = Map<String, double>.from(CurrencyConverter.defaultFallbackRates);
+  List<JobSourceOption> _availableSources = const [];
   String _displayCurrency = 'ORIGINAL';
   final Map<String, String> _perJobCurrencyOverride = {};
   DateTime? _lastStatsFetchedAt;
@@ -604,9 +606,21 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       _searchController.text = savedFilters.searchQuery;
     });
 
-    final loadedRates = await _apiService.fetchCurrencyRates();
-    if (mounted && loadedRates.isNotEmpty) {
-      setState(() => _fxRates = loadedRates);
+    final ratesAndSources = await Future.wait([
+      _apiService.fetchCurrencyRates(),
+      _apiService.fetchJobSources(),
+    ]);
+    final loadedRates = ratesAndSources[0] as Map<String, double>;
+    final loadedSources = ratesAndSources[1] as List<JobSourceOption>;
+    if (mounted) {
+      setState(() {
+        if (loadedRates.isNotEmpty) {
+          _fxRates = loadedRates;
+        }
+        if (loadedSources.isNotEmpty) {
+          _availableSources = loadedSources;
+        }
+      });
     }
 
     await _loadMatchedJobs();
@@ -706,6 +720,9 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     final Future<Map<String, dynamic>?> statsFuture = shouldFetchStats
         ? _apiService.fetchMatchedJobsStats()
         : Future<Map<String, dynamic>?>.value(_matchedStats);
+    final Future<List<JobSourceOption>?> sourcesFuture = refreshStats
+        ? _apiService.fetchJobSources(forceRefresh: true).then<List<JobSourceOption>?>((v) => v)
+        : Future<List<JobSourceOption>?>.value(null);
     final jobsFuture = _apiService.fetchMatchedJobs(
       minScore: _filterState.minScore,
       maxScore: _filterState.maxScore,
@@ -735,15 +752,19 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       limit: 50,
     );
 
-    final results = await Future.wait([statusFuture, jobsFuture, statsFuture]);
+    final results = await Future.wait([statusFuture, jobsFuture, statsFuture, sourcesFuture]);
     final status = results[0] as Map<String, dynamic>;
     final jobs = results[1] as List<MatchedJob>;
     final stats = results[2] as Map<String, dynamic>?;
+    final refreshedSources = results[3] as List<JobSourceOption>?;
 
     if (!mounted) return;
 
     setState(() {
       _matchedJobs = jobs;
+      if (refreshedSources != null && refreshedSources.isNotEmpty) {
+        _availableSources = refreshedSources;
+      }
       if (shouldFetchStats && stats != null) {
         _matchedStats = stats;
         _lastStatsFetchedAt = DateTime.now();
@@ -831,6 +852,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       context,
       currentState: _filterState,
       fxRates: _fxRates,
+      availableSources: _availableSources,
       onApply: _onFilterStateUpdated,
     );
   }
@@ -1068,6 +1090,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                       _buildSearchBar(),
                       JobFilterBar(
                         filterState: _filterState,
+                        availableSources: _availableSources,
                         onFilterChanged: _onFilterStateUpdated,
                         onOpenFilterDialog: _openFilterSettings,
                       ),
@@ -1228,6 +1251,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
           _buildSearchBar(),
           JobFilterBar(
             filterState: _filterState,
+            availableSources: _availableSources,
             onFilterChanged: _onFilterStateUpdated,
             onOpenFilterDialog: _openFilterSettings,
           ),

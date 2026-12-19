@@ -16,8 +16,140 @@ import (
 	"github.com/Dhruv1249/Job-cruiser/backend/utils"
 )
 
+/*
+JobSourceOption represents a distinct job board or ATS source available for filtering.
+*/
+type JobSourceOption struct {
+	Key       string `json:"key"`
+	Label     string `json:"label"`
+	TotalJobs int64  `json:"total_jobs"`
+}
+
+/*
+JobHandler serves endpoints for raw jobs, master keywords, job sources, and user job actions.
+*/
 type JobHandler struct {
-	DB *pgxpool.Pool
+	DB           *pgxpool.Pool
+	FetchSources func(ctx context.Context) ([]JobSourceOption, error)
+}
+
+var knownJobSourceLabels = map[string]string{
+	"linkedin":        "LinkedIn",
+	"indeed":          "Indeed",
+	"oracle_cloud":    "Oracle Cloud HCM",
+	"google_careers":  "Google Careers",
+	"amazon":          "Amazon",
+	"microsoft":       "Microsoft",
+	"greenhouse":      "Greenhouse",
+	"lever":           "Lever",
+	"ashby":           "Ashby",
+	"workable":        "Workable",
+	"rippling":        "Rippling",
+	"breezy":          "BreezyHR",
+	"workday":         "Workday",
+	"icims":           "iCIMS",
+	"successfactors":  "SAP SuccessFactors",
+	"smartrecruiters": "SmartRecruiters",
+	"dice":            "Dice",
+	"hn_hiring":       "Hacker News",
+	"remoteok":        "RemoteOK",
+	"weworkremotely":  "WeWorkRemotely",
+	"yc_startup":      "YC Startups",
+	"themuse":         "The Muse",
+	"himalayas":       "Himalayas",
+	"remotive":        "Remotive",
+	"arbeitnow":       "Arbeitnow",
+	"jobicy":          "Jobicy",
+	"working_nomads":  "Working Nomads",
+	"jobspresso":      "Jobspresso",
+	"direct_careers":  "Direct Careers",
+	"unknown":         "Unknown",
+}
+
+/*
+FormatJobSourceLabel converts a raw job source identifier into a user-friendly display label.
+*/
+func FormatJobSourceLabel(rawSource string) string {
+	normalized := strings.ToLower(strings.TrimSpace(rawSource))
+	if normalized == "" {
+		return "Unknown"
+	}
+	if label, ok := knownJobSourceLabels[normalized]; ok {
+		return label
+	}
+	spaced := strings.ReplaceAll(strings.ReplaceAll(normalized, "_", " "), "-", " ")
+	words := strings.Fields(spaced)
+	for i, word := range words {
+		if len(word) == 0 {
+			continue
+		}
+		words[i] = strings.ToUpper(word[:1]) + strings.ToLower(word[1:])
+	}
+	if len(words) == 0 {
+		return "Unknown"
+	}
+	return strings.Join(words, " ")
+}
+
+/*
+GetJobSources returns all known job sources from the incremental job_sources summary table.
+*/
+func (h *JobHandler) GetJobSources(c *gin.Context) {
+	ctx := c.Request.Context()
+	var rawSources []JobSourceOption
+	var err error
+
+	if h.FetchSources != nil {
+		rawSources, err = h.FetchSources(ctx)
+	} else if h.DB == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database connection unavailable"})
+		return
+	} else {
+		rows, queryErr := h.DB.Query(
+			ctx,
+			`SELECT source, total_jobs FROM job_sources ORDER BY total_jobs DESC, source ASC;`,
+		)
+		if queryErr != nil {
+			err = queryErr
+		} else {
+			defer rows.Close()
+			for rows.Next() {
+				var item JobSourceOption
+				if scanErr := rows.Scan(&item.Key, &item.TotalJobs); scanErr == nil {
+					rawSources = append(rawSources, item)
+				}
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				err = rowsErr
+			}
+		}
+	}
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch job sources"})
+		return
+	}
+
+	seen := make(map[string]bool, len(rawSources))
+	sources := make([]JobSourceOption, 0, len(rawSources))
+	for _, item := range rawSources {
+		key := strings.ToLower(strings.TrimSpace(item.Key))
+		if key == "" || key == "all" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		label := strings.TrimSpace(item.Label)
+		if label == "" {
+			label = FormatJobSourceLabel(key)
+		}
+		sources = append(sources, JobSourceOption{
+			Key:       key,
+			Label:     label,
+			TotalJobs: item.TotalJobs,
+		})
+	}
+
+	c.JSON(http.StatusOK, gin.H{"sources": sources})
 }
 
 /*

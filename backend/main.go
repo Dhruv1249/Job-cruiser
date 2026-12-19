@@ -238,6 +238,7 @@ func main() {
 		protected.GET("/user/me", authHandler.GetMe)
 		protected.POST("/auth/refresh", authHandler.RefreshToken)
 		protected.GET("/jobs", jobHandler.GetJobs)
+		protected.GET("/jobs/sources", jobHandler.GetJobSources)
 		protected.GET("/jobs/matched", matchedJobsHandler.GetMatchedJobs)
 		protected.GET("/jobs/matched/stats", matchedJobsHandler.GetMatchedJobsStats)
 		protected.GET("/jobs/match-status", matchedJobsHandler.GetMatchStatus)
