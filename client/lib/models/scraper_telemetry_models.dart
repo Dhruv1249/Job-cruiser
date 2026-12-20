@@ -572,17 +572,27 @@ class ScraperTelemetryData {
   final AiApiTelemetrySummary aiApiTelemetry;
   final LinkedInEnrichmentHealth linkedinEnrichmentHealth;
 
+  static Map<String, dynamic> _asStringMap(dynamic value) {
+    if (value is Map<String, dynamic>) {
+      return value;
+    }
+    if (value is Map) {
+      return Map<String, dynamic>.from(value);
+    }
+    return <String, dynamic>{};
+  }
+
   factory ScraperTelemetryData.fromJson(Map<String, dynamic> json) {
-    final kpisMap = (json['kpis'] as Map<String, dynamic>?) ?? {};
+    final kpisMap = _asStringMap(json['kpis']);
     final sourcesVolumeList = (json['sources_volume'] as List?) ?? [];
     final sourcesQualityList = (json['sources_quality'] as List?) ?? [];
     final timelineList = (json['ingestion_timeline'] as List?) ?? [];
-    final scoreDistMap = (json['score_distribution'] as Map<String, dynamic>?) ?? {};
-    final runHealthMap = (json['run_health'] as Map<String, dynamic>?) ?? {};
+    final scoreDistMap = _asStringMap(json['score_distribution']);
+    final runHealthMap = _asStringMap(json['run_health']);
     final topCompaniesList = (json['top_companies'] as List?) ?? [];
     final runsList = (json['runs'] as List?) ?? [];
-    final aiTelemetryMap = (json['ai_api_telemetry'] as Map<String, dynamic>?) ?? {};
-    final linkedinHealthMap = (json['linkedin_enrichment_health'] as Map<String, dynamic>?) ?? {};
+    final aiTelemetryMap = _asStringMap(json['ai_api_telemetry']);
+    final linkedinHealthMap = _asStringMap(json['linkedin_enrichment_health']);
 
     return ScraperTelemetryData(
       kpis: TelemetryKpis.fromJson(kpisMap.isNotEmpty ? kpisMap : json),
