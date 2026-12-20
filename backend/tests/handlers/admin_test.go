@@ -410,3 +410,28 @@ func TestMergeLifetimeTopCompanies(t *testing.T) {
 	}
 }
 
+/*
+TestEvaluateLinkedInEnrichmentHealthClassifiesCoverage verifies 24h LinkedIn JD coverage classification rules.
+*/
+func TestEvaluateLinkedInEnrichmentHealthClassifiesCoverage(t *testing.T) {
+	idleHealth := handlers.EvaluateLinkedInEnrichmentHealth(0, 0, 0, 0, 0)
+	if idleHealth.Status != "idle" || idleHealth.CoveragePct24h != 100.0 {
+		t.Fatalf("expected idle/100.0 for zero 24h jobs, got %+v", idleHealth)
+	}
+
+	healthy := handlers.EvaluateLinkedInEnrichmentHealth(100, 92, 8, 500, 20)
+	if healthy.Status != "healthy" || healthy.CoveragePct24h != 92.0 {
+		t.Fatalf("expected healthy/92.0, got %+v", healthy)
+	}
+
+	degraded := handlers.EvaluateLinkedInEnrichmentHealth(20, 13, 7, 100, 15)
+	if degraded.Status != "degraded" || degraded.CoveragePct24h != 65.0 {
+		t.Fatalf("expected degraded/65.0, got %+v", degraded)
+	}
+
+	failing := handlers.EvaluateLinkedInEnrichmentHealth(10, 2, 8, 80, 18)
+	if failing.Status != "failing" || failing.CoveragePct24h != 20.0 {
+		t.Fatalf("expected failing/20.0, got %+v", failing)
+	}
+}
+

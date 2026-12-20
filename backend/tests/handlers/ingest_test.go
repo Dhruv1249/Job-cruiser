@@ -236,6 +236,7 @@ func TestEnrichJobDescriptionsPayloadSerialization(t *testing.T) {
 				DescriptionText: "Experienced backend engineer required.",
 			},
 		},
+		ExpiredIDs: []string{"job-uuid-dead-1"},
 	}
 
 	if len(requestPayload.Updates) != 1 {
@@ -246,6 +247,68 @@ func TestEnrichJobDescriptionsPayloadSerialization(t *testing.T) {
 	}
 	if requestPayload.Updates[0].DescriptionText != "Experienced backend engineer required." {
 		t.Errorf("expected DescriptionText match, got %s", requestPayload.Updates[0].DescriptionText)
+	}
+	if len(requestPayload.ExpiredIDs) != 1 || requestPayload.ExpiredIDs[0] != "job-uuid-dead-1" {
+		t.Errorf("expected ExpiredIDs ['job-uuid-dead-1'], got %v", requestPayload.ExpiredIDs)
+	}
+}
+
+func TestEvaluateLinkedInEnrichmentAlertThresholds(t *testing.T) {
+	testCases := []struct {
+		name        string
+		total       int
+		enriched    int
+		missing     int
+		expectAlert bool
+	}{
+		{
+			name:        "no linkedin jobs scraped",
+			total:       0,
+			enriched:    0,
+			missing:     0,
+			expectAlert: false,
+		},
+		{
+			name:        "healthy run with minor deleted postings",
+			total:       50,
+			enriched:    45,
+			missing:     5,
+			expectAlert: false,
+		},
+		{
+			name:        "small batch of 3 missing without total threshold",
+			total:       3,
+			enriched:    0,
+			missing:     3,
+			expectAlert: false,
+		},
+		{
+			name:        "total failure when 5 or more scraped and zero enriched",
+			total:       6,
+			enriched:    0,
+			missing:     6,
+			expectAlert: true,
+		},
+		{
+			name:        "majority degraded when 10 or more scraped and >=50% missing",
+			total:       20,
+			enriched:    8,
+			missing:     12,
+			expectAlert: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			shouldAlert, title, message := handlers.EvaluateLinkedInEnrichmentAlert(tc.total, tc.enriched, tc.missing)
+			if shouldAlert != tc.expectAlert {
+				t.Fatalf("EvaluateLinkedInEnrichmentAlert(%d, %d, %d) = %v, want %v",
+					tc.total, tc.enriched, tc.missing, shouldAlert, tc.expectAlert)
+			}
+			if shouldAlert && (title == "" || message == "") {
+				t.Fatalf("expected non-empty alert title and message when alert fires")
+			}
+		})
 	}
 }
 

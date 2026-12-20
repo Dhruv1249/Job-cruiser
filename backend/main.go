@@ -181,6 +181,7 @@ func main() {
 	ingestHandler := &handlers.IngestHandler{
 		DB:           databasePool,
 		MatchService: hybridMatchService,
+		FCMService:   fcmService,
 	}
 	currencyService := services.NewCurrencyService(databasePool, "")
 	currencyService.StartBackgroundRefresh(context.Background())

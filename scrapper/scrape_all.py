@@ -1162,16 +1162,24 @@ def parse_linkedin_detail_response(
         logger.warning(f"[enrichment] Rate limited (429) on job {job_identifier}")
         return None, 429
 
+    if detail_response.status_code in (404, 410):
+        logger.info(f"[enrichment] Job {job_identifier} returned HTTP {detail_response.status_code} (deleted/expired)")
+        return None, detail_response.status_code
+
     if detail_response.status_code != 200:
         return None, detail_response.status_code
+
+    resolved_url_lower = (detail_response.url or "").lower()
+    if "expired_jd_redirect" in resolved_url_lower:
+        logger.info(f"[enrichment] Job {job_identifier} redirected to expired_jd_redirect, marking 410 expired")
+        return None, 410
 
     blocked_redirect_markers = [
         "linkedin.com/signup",
         "linkedin.com/authwall",
         "linkedin.com/checkpoint",
-        "expired_jd_redirect",
     ]
-    if any(marker in detail_response.url for marker in blocked_redirect_markers):
+    if any(marker in resolved_url_lower for marker in blocked_redirect_markers):
         logger.info(f"[enrichment] Job {job_identifier} redirected to auth wall, skipping")
         return None, 200
 
@@ -1327,6 +1335,9 @@ def enrich_linkedin_descriptions(
     )
 
     total_enriched_count = 0
+    total_expired_pruned = 0
+    authwall_or_empty_skips = 0
+    network_error_count = 0
     resolved_job_identifiers = set()
     job_attempt_counts: dict[str, int] = {}
     consecutive_rate_limits = 0
@@ -1408,6 +1419,7 @@ def enrich_linkedin_descriptions(
 
         batch_enriched_updates = []
         batch_completed_ids = []
+        batch_expired_ids = []
         effective_workers = len(active_routes) if max_workers is None else min(max_workers, len(active_routes))
         actual_workers = max(1, min(effective_workers, len(jobs_to_process)))
         rate_limit_occurred_in_batch = False
@@ -1460,10 +1472,16 @@ def enrich_linkedin_descriptions(
                 if update_payload is not None:
                     batch_enriched_updates.append(update_payload)
                     batch_completed_ids.append(job_identifier)
+                elif status_code in (404, 410):
+                    batch_expired_ids.append(job_identifier)
                 elif status_code == 200:
+                    authwall_or_empty_skips += 1
                     resolved_job_identifiers.add(job_identifier)
-                elif job_attempt_counts.get(job_identifier, 0) >= max_retries_per_job:
-                    resolved_job_identifiers.add(job_identifier)
+                else:
+                    if status_code == 0:
+                        network_error_count += 1
+                    if job_attempt_counts.get(job_identifier, 0) >= max_retries_per_job:
+                        resolved_job_identifiers.add(job_identifier)
 
         if rate_limit_occurred_in_batch:
             backoff_delay = min(60.0, 10.0 * (1.5 ** min(consecutive_rate_limits, 4)) + random.uniform(1.0, 4.0))
@@ -1475,22 +1493,27 @@ def enrich_linkedin_descriptions(
         else:
             consecutive_rate_limits = 0
 
-        if batch_enriched_updates:
+        if batch_enriched_updates or batch_expired_ids:
             enrich_endpoint = f"{BACKEND_API_URL}/scraper/enrich-descriptions"
             post_succeeded = False
             for post_attempt in range(3):
                 try:
                     update_response = requests.post(
                         enrich_endpoint,
-                        json={"updates": batch_enriched_updates},
+                        json={
+                            "updates": batch_enriched_updates,
+                            "expired_ids": batch_expired_ids,
+                        },
                         headers=request_headers,
                         timeout=60,
                     )
                     if update_response.status_code == 200:
                         total_enriched_count += len(batch_enriched_updates)
+                        total_expired_pruned += len(batch_expired_ids)
                         resolved_job_identifiers.update(batch_completed_ids)
+                        resolved_job_identifiers.update(batch_expired_ids)
                         logger.info(
-                            f"[enrichment] Successfully updated {len(batch_enriched_updates)} LinkedIn job descriptions ({total_enriched_count} total)."
+                            f"[enrichment] Synced {len(batch_enriched_updates)} LinkedIn descriptions and pruned {len(batch_expired_ids)} expired postings ({total_enriched_count} enriched, {total_expired_pruned} pruned total)."
                         )
                         post_succeeded = True
                         break
@@ -1506,10 +1529,10 @@ def enrich_linkedin_descriptions(
 
             if not post_succeeded:
                 logger.error(
-                    f"[enrichment] Failed to persist batch of {len(batch_enriched_updates)} descriptions after 3 attempts. Retrying jobs in subsequent batches."
+                    f"[enrichment] Failed to persist batch ({len(batch_enriched_updates)} updates, {len(batch_expired_ids)} expired) after 3 attempts. Retrying jobs in subsequent batches."
                 )
 
-        if not batch_enriched_updates and all(
+        if not batch_enriched_updates and not batch_expired_ids and all(
             (rid := job_record.get("id", "")) in resolved_job_identifiers
             or job_attempt_counts.get(rid, 0) >= max_retries_per_job
             for job_record in pending_jobs
@@ -1522,7 +1545,16 @@ def enrich_linkedin_descriptions(
         if halt_event.is_set():
             break
 
-    logger.info(f"[enrichment] Pass complete: {total_enriched_count} descriptions updated")
+    logger.info(
+        f"[enrichment] Pass complete: {total_enriched_count} descriptions updated, "
+        f"{total_expired_pruned} expired postings pruned, "
+        f"{authwall_or_empty_skips} authwall/empty skips, {network_error_count} network errors"
+    )
+    if total_enriched_count == 0 and (authwall_or_empty_skips >= 5 or network_error_count >= 5):
+        logger.warning(
+            f"[enrichment] ALERT: LinkedIn JD extraction yielded 0 descriptions across "
+            f"{authwall_or_empty_skips} empty/authwall responses and {network_error_count} network errors; selectors or proxies may be broken."
+        )
     return total_enriched_count
 
 

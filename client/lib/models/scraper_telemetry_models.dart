@@ -513,6 +513,39 @@ class AiApiTelemetrySummary {
   }
 }
 
+/// Summarizes recent LinkedIn job description extraction coverage.
+class LinkedInEnrichmentHealth {
+  const LinkedInEnrichmentHealth({
+    this.status = 'idle',
+    this.total24h = 0,
+    this.enriched24h = 0,
+    this.missingDesc24h = 0,
+    this.coveragePct24h = 100.0,
+    this.total7d = 0,
+    this.missingDesc7d = 0,
+  });
+
+  final String status;
+  final int total24h;
+  final int enriched24h;
+  final int missingDesc24h;
+  final double coveragePct24h;
+  final int total7d;
+  final int missingDesc7d;
+
+  factory LinkedInEnrichmentHealth.fromJson(Map<String, dynamic> json) {
+    return LinkedInEnrichmentHealth(
+      status: (json['status'] as String?) ?? 'idle',
+      total24h: (json['total_24h'] as num?)?.toInt() ?? 0,
+      enriched24h: (json['enriched_24h'] as num?)?.toInt() ?? 0,
+      missingDesc24h: (json['missing_desc_24h'] as num?)?.toInt() ?? 0,
+      coveragePct24h: (json['coverage_pct_24h'] as num?)?.toDouble() ?? 100.0,
+      total7d: (json['total_7d'] as num?)?.toInt() ?? 0,
+      missingDesc7d: (json['missing_desc_7d'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 /// Complete telemetry dataset returned by the master admin stats endpoint.
 class ScraperTelemetryData {
   const ScraperTelemetryData({
@@ -525,6 +558,7 @@ class ScraperTelemetryData {
     required this.topCompanies,
     required this.runs,
     this.aiApiTelemetry = const AiApiTelemetrySummary(),
+    this.linkedinEnrichmentHealth = const LinkedInEnrichmentHealth(),
   });
 
   final TelemetryKpis kpis;
@@ -536,6 +570,7 @@ class ScraperTelemetryData {
   final List<TopCompanyMetric> topCompanies;
   final List<ScraperRunLog> runs;
   final AiApiTelemetrySummary aiApiTelemetry;
+  final LinkedInEnrichmentHealth linkedinEnrichmentHealth;
 
   factory ScraperTelemetryData.fromJson(Map<String, dynamic> json) {
     final kpisMap = (json['kpis'] as Map<String, dynamic>?) ?? {};
@@ -547,6 +582,7 @@ class ScraperTelemetryData {
     final topCompaniesList = (json['top_companies'] as List?) ?? [];
     final runsList = (json['runs'] as List?) ?? [];
     final aiTelemetryMap = (json['ai_api_telemetry'] as Map<String, dynamic>?) ?? {};
+    final linkedinHealthMap = (json['linkedin_enrichment_health'] as Map<String, dynamic>?) ?? {};
 
     return ScraperTelemetryData(
       kpis: TelemetryKpis.fromJson(kpisMap.isNotEmpty ? kpisMap : json),
@@ -568,6 +604,7 @@ class ScraperTelemetryData {
           .map((item) => ScraperRunLog.fromJson(Map<String, dynamic>.from(item as Map)))
           .toList(),
       aiApiTelemetry: AiApiTelemetrySummary.fromJson(aiTelemetryMap),
+      linkedinEnrichmentHealth: LinkedInEnrichmentHealth.fromJson(linkedinHealthMap),
     );
   }
 }

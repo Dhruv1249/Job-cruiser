@@ -8,6 +8,7 @@ import 'package:flutter_app/widgets/telemetry/source_volume_chart.dart';
 import 'package:flutter_app/widgets/telemetry/score_distribution_chart.dart';
 import 'package:flutter_app/widgets/telemetry/scraper_run_history_card.dart';
 import 'package:flutter_app/widgets/telemetry/ai_api_telemetry_card.dart';
+import 'package:flutter_app/widgets/telemetry/linkedin_jd_health_card.dart';
 
 void main() {
   group('Scraper Telemetry Widgets Tests', () {
@@ -417,6 +418,34 @@ void main() {
 
       expect(find.text('890 calls'), findsOneWidget);
       expect(find.text('503 ×20'), findsOneWidget);
+    });
+
+    testWidgets('LinkedInJdHealthCard highlights failing JD extraction state', (WidgetTester tester) async {
+      const failingHealth = LinkedInEnrichmentHealth(
+        status: 'failing',
+        total24h: 30,
+        enriched24h: 3,
+        missingDesc24h: 27,
+        coveragePct24h: 10.0,
+        total7d: 180,
+        missingDesc7d: 35,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: LinkedInJdHealthCard(health: failingHealth),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('LinkedIn JD Extraction Health'), findsOneWidget);
+      expect(find.text('FAILING'), findsOneWidget);
+      expect(find.text('10.0%'), findsOneWidget);
+      expect(find.text('27'), findsOneWidget);
+      expect(find.textContaining('missing descriptions (<80 chars)'), findsOneWidget);
     });
   });
 }

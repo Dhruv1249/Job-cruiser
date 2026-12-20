@@ -1254,6 +1254,62 @@ class TestDirectCareerProcessing(unittest.TestCase):
         self.assertEqual(status_code, 200)
         self.assertIsNone(payload)
 
+    def test_parse_linkedin_detail_response_expired_redirect_returns_410(self):
+        """
+        Verify LinkedIn detail parser classifies expired_jd_redirect as HTTP 410 so deleted postings are pruned.
+        """
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_response.url = "https://www.linkedin.com/jobs/view/12345/?trk=expired_jd_redirect"
+        mock_response.text = "<html><body>Expired job</body></html>"
+
+        payload, status_code = parse_linkedin_detail_response(mock_response, "job-uuid-expired")
+        self.assertEqual(status_code, 410)
+        self.assertIsNone(payload)
+
+    @patch("scrape_all.requests.get")
+    @patch("scrape_all.requests.post")
+    @patch("scrape_all.fetch_single_linkedin_description")
+    def test_enrich_linkedin_descriptions_prunes_expired_jobs_payload(
+        self, mock_fetch_single, mock_requests_post, mock_requests_get
+    ):
+        """
+        Verify expired or deleted LinkedIn postings returning 404 or 410 are submitted as expired_ids for backend pruning.
+        """
+        mock_get_response = Mock()
+        mock_get_response.status_code = 200
+        mock_get_response.json.return_value = {
+            "data": [
+                {"id": "job-alive-1", "url": "https://www.linkedin.com/jobs/view/1001"},
+                {"id": "job-deleted-1", "url": "https://www.linkedin.com/jobs/view/1002"},
+            ]
+        }
+        mock_requests_get.return_value = mock_get_response
+
+        mock_post_response = Mock()
+        mock_post_response.status_code = 200
+        mock_requests_post.return_value = mock_post_response
+
+        mock_fetch_single.side_effect = [
+            ({"id": "job-alive-1", "description_text": "Valid job description text"}, 200, False),
+            (None, 404, False),
+        ]
+
+        with patch("scrape_all.time.sleep", return_value=None):
+            total_enriched = enrich_linkedin_descriptions(
+                cooldown_seconds=0,
+                batch_size=10,
+                max_jobs=2,
+                since_minutes=60,
+                max_workers=1,
+            )
+
+        self.assertEqual(total_enriched, 1)
+        self.assertEqual(mock_requests_post.call_count, 1)
+        sent_payload = mock_requests_post.call_args.kwargs["json"]
+        self.assertEqual(len(sent_payload["updates"]), 1)
+        self.assertEqual(sent_payload["expired_ids"], ["job-deleted-1"])
+
     @patch("scrape_all.requests.get")
     @patch("scrape_all.requests.post")
     @patch("scrape_all.fetch_single_linkedin_description")

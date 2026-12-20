@@ -1071,7 +1071,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
     return Column(
       children: [
-        if (_isMatchEngineRunning) _buildBackgroundStatusBanner(),
         Expanded(
           child: Row(
             children: [
@@ -1207,7 +1206,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   Widget _buildDesktopFeedHeader() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
       decoration: BoxDecoration(
         color: AppColors.surface,
         border: Border(
@@ -1228,6 +1227,35 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
               letterSpacing: -0.3,
             ),
           ),
+          if (_isMatchEngineRunning) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.primaryContainer.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 10,
+                    height: 10,
+                    child: CircularProgressIndicator(strokeWidth: 1.8),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    _pendingMatchCount > 0 ? 'Scoring $_pendingMatchCount' : 'Scoring',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const Spacer(),
           Text(
             '${_filteredJobs.length} available',
@@ -1236,6 +1264,12 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
               fontWeight: FontWeight.w600,
               color: AppColors.onSurfaceVariant,
             ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh, size: 17, color: AppColors.onSurfaceVariant),
+            tooltip: 'Refresh matches',
+            visualDensity: VisualDensity.compact,
+            onPressed: _isLoading ? null : () => _loadMatchedJobs(refreshStats: true),
           ),
         ],
       ),

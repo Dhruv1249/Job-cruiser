@@ -897,27 +897,48 @@ func (h *MatchedJobsHandler) GetMatchedJobs(c *gin.Context) {
 }
 
 /*
+BuildMatchStatusQueries returns the parameterized-free SQL queries for eligible pending evaluations and LinkedIn jobs blocked by missing descriptions.
+*/
+func BuildMatchStatusQueries() (string, string) {
+	eligiblePendingSQL := `
+		SELECT COUNT(*)
+		FROM jobs
+		WHERE ai_evaluated = false
+		  AND scraped_at >= NOW() - INTERVAL '2 days'
+		  AND (
+			source != 'linkedin'
+			OR LENGTH(COALESCE(raw_desc, '')) >= 80
+		  );
+	`
+	missingLinkedInDescSQL := `
+		SELECT COUNT(*)
+		FROM jobs
+		WHERE ai_evaluated = false
+		  AND scraped_at >= NOW() - INTERVAL '2 days'
+		  AND source = 'linkedin'
+		  AND LENGTH(COALESCE(raw_desc, '')) < 80;
+	`
+	return eligiblePendingSQL, missingLinkedInDescSQL
+}
+
+/*
 GetMatchStatus checks whether AI matching evaluations are pending or active globally and for the calling user.
 */
 func (h *MatchedJobsHandler) GetMatchStatus(c *gin.Context) {
 	if h.DB == nil {
 		c.JSON(http.StatusOK, gin.H{
-			"is_evaluating":        false,
-			"pending_count":        0,
-			"user_evaluated_count": 0,
-			"user_pending_count":   0,
+			"is_evaluating":              false,
+			"pending_count":              0,
+			"user_evaluated_count":       0,
+			"user_pending_count":         0,
+			"linkedin_missing_desc_count": 0,
 		})
 		return
 	}
 
+	eligibleQuery, missingLinkedInQuery := BuildMatchStatusQueries()
 	var count int
-	query := `
-		SELECT COUNT(*) 
-		FROM jobs 
-		WHERE ai_evaluated = false 
-		  AND scraped_at >= NOW() - INTERVAL '2 days';
-	`
-	queryError := h.DB.QueryRow(c.Request.Context(), query).Scan(&count)
+	queryError := h.DB.QueryRow(c.Request.Context(), eligibleQuery).Scan(&count)
 
 	if queryError != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -927,6 +948,9 @@ func (h *MatchedJobsHandler) GetMatchStatus(c *gin.Context) {
 		})
 		return
 	}
+
+	linkedInMissingDescCount := 0
+	_ = h.DB.QueryRow(c.Request.Context(), missingLinkedInQuery).Scan(&linkedInMissingDescCount)
 
 	userEvaluatedCount := 0
 	userPendingCount := count
@@ -940,10 +964,11 @@ func (h *MatchedJobsHandler) GetMatchStatus(c *gin.Context) {
 
 	isEvaluating := count > 0
 	c.JSON(http.StatusOK, gin.H{
-		"is_evaluating":        isEvaluating,
-		"pending_count":        count,
-		"user_evaluated_count": userEvaluatedCount,
-		"user_pending_count":   userPendingCount,
+		"is_evaluating":               isEvaluating,
+		"pending_count":               count,
+		"user_evaluated_count":        userEvaluatedCount,
+		"user_pending_count":          userPendingCount,
+		"linkedin_missing_desc_count": linkedInMissingDescCount,
 	})
 }
 

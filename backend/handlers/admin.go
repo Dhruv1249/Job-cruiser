@@ -50,6 +50,45 @@ type sourceQualityAggregate struct {
 	ScoreSum       int64
 }
 
+/*
+LinkedInEnrichmentHealth summarizes recent LinkedIn job description extraction coverage and pipeline health.
+*/
+type LinkedInEnrichmentHealth struct {
+	Status         string  `json:"status"`
+	Total24h       int     `json:"total_24h"`
+	Enriched24h    int     `json:"enriched_24h"`
+	MissingDesc24h int     `json:"missing_desc_24h"`
+	CoveragePct24h float64 `json:"coverage_pct_24h"`
+	Total7d        int     `json:"total_7d"`
+	MissingDesc7d  int     `json:"missing_desc_7d"`
+}
+
+/*
+EvaluateLinkedInEnrichmentHealth classifies 24-hour LinkedIn JD extraction coverage into idle, healthy, degraded, or failing.
+*/
+func EvaluateLinkedInEnrichmentHealth(total24h, enriched24h, missing24h, total7d, missing7d int) LinkedInEnrichmentHealth {
+	coveragePct := 100.0
+	status := "idle"
+	if total24h > 0 {
+		coveragePct = math.Round((float64(enriched24h)/float64(total24h))*1000) / 10
+		status = "healthy"
+		if total24h >= 5 && (enriched24h == 0 || coveragePct < 50.0) {
+			status = "failing"
+		} else if total24h >= 5 && coveragePct < 80.0 {
+			status = "degraded"
+		}
+	}
+	return LinkedInEnrichmentHealth{
+		Status:         status,
+		Total24h:       total24h,
+		Enriched24h:    enriched24h,
+		MissingDesc24h: missing24h,
+		CoveragePct24h: coveragePct,
+		Total7d:        total7d,
+		MissingDesc7d:  missing7d,
+	}
+}
+
 type archivedGlobalStats struct {
 	TotalJobs     int
 	RemoteJobs    int
@@ -788,9 +827,27 @@ func (h *AdminHandler) computeAndStoreScraperStats(ctx context.Context) (gin.H, 
 	archivedCompanyCounts := make(map[string]int)
 	var runs []gin.H
 	var aiTelemetrySummary services.AIAPITelemetrySummary
+	linkedInHealth := EvaluateLinkedInEnrichmentHealth(0, 0, 0, 0, 0)
 
 	var waitGroup sync.WaitGroup
-	waitGroup.Add(10)
+	waitGroup.Add(11)
+
+	go func() {
+		defer waitGroup.Done()
+		var total24h, enriched24h, missing24h, total7d, missing7d int
+		errLinkedIn := h.DB.QueryRow(ctx, `
+			SELECT COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '24 hours')::int,
+			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '24 hours' AND LENGTH(COALESCE(raw_desc, '')) >= 80)::int,
+			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '24 hours' AND LENGTH(COALESCE(raw_desc, '')) < 80)::int,
+			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '7 days')::int,
+			       COUNT(*) FILTER (WHERE scraped_at >= NOW() - INTERVAL '7 days' AND LENGTH(COALESCE(raw_desc, '')) < 80)::int
+			FROM jobs
+			WHERE source = 'linkedin';
+		`).Scan(&total24h, &enriched24h, &missing24h, &total7d, &missing7d)
+		if errLinkedIn == nil {
+			linkedInHealth = EvaluateLinkedInEnrichmentHealth(total24h, enriched24h, missing24h, total7d, missing7d)
+		}
+	}()
 
 	go func() {
 		defer waitGroup.Done()
@@ -1187,9 +1244,10 @@ func (h *AdminHandler) computeAndStoreScraperStats(ctx context.Context) (gin.H, 
 		"ingestion_timeline": ingestionTimeline,
 		"score_distribution": scoreDistribution,
 		"run_health":         runHealth,
-		"top_companies":      topCompanies,
-		"runs":               runs,
-		"ai_api_telemetry":   aiTelemetrySummary,
+		"top_companies":            topCompanies,
+		"runs":                     runs,
+		"ai_api_telemetry":         aiTelemetrySummary,
+		"linkedin_enrichment_health": linkedInHealth,
 	}
 
 	h.statsMu.Lock()

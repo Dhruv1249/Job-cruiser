@@ -489,3 +489,26 @@ func TestMatchedStatsCacheStaleWhileRevalidate(t *testing.T) {
 		t.Fatalf("expected warmed background payload 250, got (%v, %v)", refreshed, err)
 	}
 }
+
+/*
+TestBuildMatchStatusQueriesExcludesUnenrichedLinkedInStubs verifies match-status pending counts ignore LinkedIn stubs missing JDs while still tracking them separately.
+*/
+func TestBuildMatchStatusQueriesExcludesUnenrichedLinkedInStubs(t *testing.T) {
+	eligiblePendingSQL, missingLinkedInSQL := handlers.BuildMatchStatusQueries()
+
+	if !strings.Contains(eligiblePendingSQL, "source != 'linkedin'") {
+		t.Fatalf("expected eligible pending SQL to allow non-LinkedIn sources, got:\n%s", eligiblePendingSQL)
+	}
+	if !strings.Contains(eligiblePendingSQL, "LENGTH(COALESCE(raw_desc, '')) >= 80") {
+		t.Fatalf("expected eligible pending SQL to require >= 80 chars for LinkedIn JDs, got:\n%s", eligiblePendingSQL)
+	}
+	if !strings.Contains(eligiblePendingSQL, "INTERVAL '2 days'") {
+		t.Fatalf("expected 2-day cutoff in eligible pending SQL, got:\n%s", eligiblePendingSQL)
+	}
+	if !strings.Contains(missingLinkedInSQL, "source = 'linkedin'") {
+		t.Fatalf("expected missing LinkedIn SQL to filter source = 'linkedin', got:\n%s", missingLinkedInSQL)
+	}
+	if !strings.Contains(missingLinkedInSQL, "LENGTH(COALESCE(raw_desc, '')) < 80") {
+		t.Fatalf("expected missing LinkedIn SQL to count short/empty LinkedIn JDs (< 80 chars), got:\n%s", missingLinkedInSQL)
+	}
+}

@@ -271,5 +271,28 @@ void main() {
       expect(data.aiApiTelemetry.dailySummary.first.models.first.errorCodes.first.count, equals(2));
       expect(data.aiApiTelemetry.modelTotals.first.errorCodes.length, equals(2));
     });
+
+    test('parses linkedin_enrichment_health coverage payload correctly', () {
+      final data = ScraperTelemetryData.fromJson({
+        'kpis': {},
+        'linkedin_enrichment_health': {
+          'status': 'degraded',
+          'total_24h': 40,
+          'enriched_24h': 26,
+          'missing_desc_24h': 14,
+          'coverage_pct_24h': 65.0,
+          'total_7d': 280,
+          'missing_desc_7d': 22,
+        },
+      });
+
+      expect(data.linkedinEnrichmentHealth.status, equals('degraded'));
+      expect(data.linkedinEnrichmentHealth.total24h, equals(40));
+      expect(data.linkedinEnrichmentHealth.enriched24h, equals(26));
+      expect(data.linkedinEnrichmentHealth.missingDesc24h, equals(14));
+      expect(data.linkedinEnrichmentHealth.coveragePct24h, equals(65.0));
+      expect(data.linkedinEnrichmentHealth.total7d, equals(280));
+      expect(data.linkedinEnrichmentHealth.missingDesc7d, equals(22));
+    });
   });
 }

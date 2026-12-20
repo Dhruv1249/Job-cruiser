@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 type IngestHandler struct {
 	DB           *pgxpool.Pool
 	MatchService services.BatchMatchEvaluator
+	FCMService   *services.FCMService
 }
 
 type StartRunResponse struct {
@@ -817,11 +819,14 @@ func (h *IngestHandler) FinishRun(c *gin.Context) {
 		return
 	}
 
-	if statusClean == "success" && h.MatchService != nil {
-		go func() {
-			log.Printf("[IngestHandler] Triggering AI evaluation pass.")
-			h.MatchService.EvaluatePendingForAllUsers(context.Background())
-		}()
+	if statusClean == "success" {
+		go h.checkLinkedInEnrichmentHealthAndAlert(req.RunID)
+		if h.MatchService != nil {
+			go func() {
+				log.Printf("[IngestHandler] Triggering AI evaluation pass.")
+				h.MatchService.EvaluatePendingForAllUsers(context.Background())
+			}()
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Scraper run recorded as completed"})
@@ -1055,7 +1060,8 @@ type EnrichJobDescriptionItem struct {
 }
 
 type EnrichJobDescriptionsRequest struct {
-	Updates []EnrichJobDescriptionItem `json:"updates" binding:"required"`
+	Updates    []EnrichJobDescriptionItem `json:"updates"`
+	ExpiredIDs []string                   `json:"expired_ids"`
 }
 
 func (h *IngestHandler) GetJobsWithoutDescription(c *gin.Context) {
@@ -1122,66 +1128,218 @@ func (h *IngestHandler) EnrichJobDescriptions(c *gin.Context) {
 		}
 	}
 
-	if len(ids) == 0 {
+	expiredSeen := make(map[string]struct{}, len(req.ExpiredIDs))
+	var expiredIDs []string
+	for _, rawID := range req.ExpiredIDs {
+		trimmedID := strings.TrimSpace(rawID)
+		if trimmedID == "" {
+			continue
+		}
+		if _, exists := expiredSeen[trimmedID]; !exists {
+			expiredSeen[trimmedID] = struct{}{}
+			expiredIDs = append(expiredIDs, trimmedID)
+		}
+	}
+
+	if len(ids) == 0 && len(expiredIDs) == 0 {
 		c.JSON(http.StatusOK, gin.H{
-			"message":       "No valid updates provided",
+			"message":       "No valid updates or expired postings provided",
 			"updated_count": 0,
+			"pruned_count":  0,
 		})
 		return
 	}
 
-	query := `
-		UPDATE jobs
-		SET raw_desc = batch_data.description,
-		    ai_evaluated = CASE
-		        WHEN COALESCE(LENGTH(TRIM(jobs.raw_desc)), 0) < 80 AND LENGTH(TRIM(batch_data.description)) >= 80 THEN false
-		        ELSE jobs.ai_evaluated
-		    END,
-		    ai_evaluated_at = CASE
-		        WHEN COALESCE(LENGTH(TRIM(jobs.raw_desc)), 0) < 80 AND LENGTH(TRIM(batch_data.description)) >= 80 THEN NULL
-		        ELSE jobs.ai_evaluated_at
-		    END,
-		    search_tsv = setweight(to_tsvector('english', COALESCE(jobs.title, '')), 'A') ||
-		                 setweight(to_tsvector('english', COALESCE((SELECT c.name FROM companies c WHERE c.id = jobs.company_id), '') || ' ' || COALESCE(jobs.tags::text, '')), 'B') ||
-		                 setweight(to_tsvector('english', COALESCE(jobs.summary, '') || ' ' || COALESCE(jobs.location, '')), 'C') ||
-		                 setweight(to_tsvector('english', LEFT(COALESCE(batch_data.description, ''), 50000)), 'D')
-		FROM (
-			SELECT unnest($1::uuid[]) AS id, unnest($2::text[]) AS description
-		) AS batch_data
-		WHERE jobs.id = batch_data.id
-		RETURNING jobs.id;
-	`
-	rowsUpdated, execErr := h.DB.Query(ctx, query, ids, descriptions)
-	if execErr != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update descriptions: " + execErr.Error()})
-		return
-	}
 	var updatedIDs []string
-	for rowsUpdated.Next() {
-		var updatedID string
-		if scanErr := rowsUpdated.Scan(&updatedID); scanErr == nil {
-			updatedIDs = append(updatedIDs, updatedID)
+	if len(ids) > 0 {
+		query := `
+			UPDATE jobs
+			SET raw_desc = batch_data.description,
+			    ai_evaluated = CASE
+			        WHEN COALESCE(LENGTH(TRIM(jobs.raw_desc)), 0) < 80 AND LENGTH(TRIM(batch_data.description)) >= 80 THEN false
+			        ELSE jobs.ai_evaluated
+			    END,
+			    ai_evaluated_at = CASE
+			        WHEN COALESCE(LENGTH(TRIM(jobs.raw_desc)), 0) < 80 AND LENGTH(TRIM(batch_data.description)) >= 80 THEN NULL
+			        ELSE jobs.ai_evaluated_at
+			    END,
+			    search_tsv = setweight(to_tsvector('english', COALESCE(jobs.title, '')), 'A') ||
+			                 setweight(to_tsvector('english', COALESCE((SELECT c.name FROM companies c WHERE c.id = jobs.company_id), '') || ' ' || COALESCE(jobs.tags::text, '')), 'B') ||
+			                 setweight(to_tsvector('english', COALESCE(jobs.summary, '') || ' ' || COALESCE(jobs.location, '')), 'C') ||
+			                 setweight(to_tsvector('english', LEFT(COALESCE(batch_data.description, ''), 50000)), 'D')
+			FROM (
+				SELECT unnest($1::uuid[]) AS id, unnest($2::text[]) AS description
+			) AS batch_data
+			WHERE jobs.id = batch_data.id
+			RETURNING jobs.id;
+		`
+		rowsUpdated, execErr := h.DB.Query(ctx, query, ids, descriptions)
+		if execErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update descriptions: " + execErr.Error()})
+			return
+		}
+		for rowsUpdated.Next() {
+			var updatedID string
+			if scanErr := rowsUpdated.Scan(&updatedID); scanErr == nil {
+				updatedIDs = append(updatedIDs, updatedID)
+			}
+		}
+		rowsUpdated.Close()
+
+		if len(updatedIDs) > 0 {
+			_, _ = h.DB.Exec(ctx, `
+				DELETE FROM user_job_matches ujm
+				WHERE ujm.job_id = ANY($1::uuid[])
+				  AND COALESCE(ujm.user_feedback, '') = ''
+				  AND COALESCE(ujm.is_dismissed, false) = false
+				  AND NOT EXISTS (
+					SELECT 1 FROM applications a
+					WHERE a.job_id = ujm.job_id AND a.user_id = ujm.user_id
+				  );
+			`, updatedIDs)
 		}
 	}
-	rowsUpdated.Close()
 
-	if len(updatedIDs) > 0 {
-		_, _ = h.DB.Exec(ctx, `
-			DELETE FROM user_job_matches ujm
-			WHERE ujm.job_id = ANY($1::uuid[])
-			  AND COALESCE(ujm.user_feedback, '') = ''
-			  AND COALESCE(ujm.is_dismissed, false) = false
-			  AND NOT EXISTS (
-				SELECT 1 FROM applications a
-				WHERE a.job_id = ujm.job_id AND a.user_id = ujm.user_id
-			  );
-		`, updatedIDs)
+	var prunedCount int64
+	if len(expiredIDs) > 0 {
+		var pruneErr error
+		prunedCount, pruneErr = pruneExpiredLinkedInJobs(ctx, h.DB, expiredIDs)
+		if pruneErr != nil {
+			log.Printf("[EnrichJobDescriptions] Failed to prune expired LinkedIn postings: %v", pruneErr)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":       "Descriptions updated successfully",
+		"message":       "Descriptions processed successfully",
 		"updated_count": len(updatedIDs),
+		"pruned_count":  prunedCount,
 	})
+}
+
+func pruneExpiredLinkedInJobs(ctx context.Context, db *pgxpool.Pool, expiredIDs []string) (int64, error) {
+	if db == nil || len(expiredIDs) == 0 {
+		return 0, nil
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	if _, tmpErr := tx.Exec(ctx, `
+		CREATE TEMP TABLE tmp_expired_li ON COMMIT DROP AS
+		SELECT j.id, sha256(convert_to(j.url, 'UTF8')) AS url_hash
+		FROM jobs j
+		WHERE j.id = ANY($1::uuid[])
+		  AND j.source = 'linkedin'
+		  AND j.ai_evaluated = false
+		  AND LENGTH(COALESCE(j.raw_desc, '')) < 80
+		  AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+		  AND NOT EXISTS (SELECT 1 FROM user_job_views v WHERE v.job_id = j.id)
+		  AND NOT EXISTS (SELECT 1 FROM resume_versions rv WHERE rv.job_id = j.id)
+		  AND NOT EXISTS (SELECT 1 FROM cover_letter_versions clv WHERE clv.job_id = j.id);
+	`, expiredIDs); tmpErr != nil {
+		_ = tx.Rollback(ctx)
+		return 0, tmpErr
+	}
+
+	if _, urlErr := tx.Exec(ctx, `
+		INSERT INTO seen_job_urls (url_hash)
+		SELECT url_hash FROM tmp_expired_li
+		ON CONFLICT (url_hash) DO NOTHING;
+	`); urlErr != nil {
+		_ = tx.Rollback(ctx)
+		return 0, urlErr
+	}
+
+	cmdTag, delErr := tx.Exec(ctx, `DELETE FROM jobs WHERE id IN (SELECT id FROM tmp_expired_li);`)
+	if delErr != nil {
+		_ = tx.Rollback(ctx)
+		return 0, delErr
+	}
+
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return 0, commitErr
+	}
+	return cmdTag.RowsAffected(), nil
+}
+
+/*
+EvaluateLinkedInEnrichmentAlert determines whether missing LinkedIn JD rates after a scraper run warrant an admin alert.
+*/
+func EvaluateLinkedInEnrichmentAlert(totalLinkedIn int, enrichedLinkedIn int, missingDescLinkedIn int) (bool, string, string) {
+	if totalLinkedIn < 5 || missingDescLinkedIn <= 0 {
+		return false, "", ""
+	}
+	totalFailure := enrichedLinkedIn == 0 && totalLinkedIn >= 5
+	majorityDegraded := totalLinkedIn >= 10 && missingDescLinkedIn*100 >= totalLinkedIn*50
+	if !totalFailure && !majorityDegraded {
+		return false, "", ""
+	}
+	title := "Alert: LinkedIn JD Extraction Failing"
+	message := fmt.Sprintf(
+		"%d of %d LinkedIn jobs in the latest run have missing descriptions (<80 chars) and will not be AI-evaluated. Check scrape_all.py selectors or proxies.",
+		missingDescLinkedIn, totalLinkedIn,
+	)
+	return true, title, message
+}
+
+func (h *IngestHandler) checkLinkedInEnrichmentHealthAndAlert(runID string) {
+	if h.DB == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	ctx := context.Background()
+	var totalLinkedIn, enrichedLinkedIn, missingDescLinkedIn int
+	queryErr := h.DB.QueryRow(ctx, `
+		SELECT COUNT(*)::int,
+		       COUNT(*) FILTER (WHERE LENGTH(COALESCE(raw_desc, '')) >= 80)::int,
+		       COUNT(*) FILTER (WHERE LENGTH(COALESCE(raw_desc, '')) < 80)::int
+		FROM jobs
+		WHERE source = 'linkedin'
+		  AND scraped_at >= (SELECT started_at - INTERVAL '2 minutes' FROM scraper_runs WHERE id = $1);
+	`, runID).Scan(&totalLinkedIn, &enrichedLinkedIn, &missingDescLinkedIn)
+	if queryErr != nil {
+		return
+	}
+
+	shouldAlert, title, message := EvaluateLinkedInEnrichmentAlert(totalLinkedIn, enrichedLinkedIn, missingDescLinkedIn)
+	if !shouldAlert {
+		return
+	}
+
+	log.Printf("[IngestHandler] %s: %s", title, message)
+	masterAdminEmail := os.Getenv("MASTER_ADMIN_EMAIL")
+	_, _ = h.DB.Exec(ctx, `
+		INSERT INTO notifications (user_id, title, message, is_read)
+		SELECT id, $1, $2, false
+		FROM users
+		WHERE is_master_admin = true OR (primary_email = $3 AND $3 != '');
+	`, title, message, masterAdminEmail)
+
+	if h.FCMService != nil {
+		adminRows, errTokens := h.DB.Query(ctx, `
+			SELECT COALESCE(fcm_token, '')
+			FROM users
+			WHERE (is_master_admin = true OR (primary_email = $1 AND $1 != ''))
+			  AND fcm_token IS NOT NULL AND fcm_token != '';
+		`, masterAdminEmail)
+		if errTokens == nil {
+			defer adminRows.Close()
+			for adminRows.Next() {
+				var deviceToken string
+				if scanErr := adminRows.Scan(&deviceToken); scanErr == nil && deviceToken != "" {
+					go func(token string) {
+						_ = h.FCMService.SendPushNotification(
+							context.Background(),
+							token,
+							title,
+							message,
+							map[string]string{"type": "admin_alert"},
+						)
+					}(deviceToken)
+				}
+			}
+		}
+	}
 }
 
 /*

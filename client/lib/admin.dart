@@ -13,6 +13,7 @@ import 'widgets/telemetry/source_quality_leaderboard.dart';
 import 'widgets/telemetry/source_volume_chart.dart';
 import 'widgets/telemetry/telemetry_kpi_grid.dart';
 import 'widgets/telemetry/ai_api_telemetry_card.dart';
+import 'widgets/telemetry/linkedin_jd_health_card.dart';
 
 /// Screen for Master Admin Control Panel.
 class MasterAdminScreen extends StatefulWidget {
@@ -1126,6 +1127,8 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
             ),
             const SizedBox(height: 18),
             _buildPipelineStatusCard(),
+            const SizedBox(height: 16),
+            LinkedInJdHealthCard(health: telemetry.linkedinEnrichmentHealth),
             const SizedBox(height: 16),
             TelemetryKpiGrid(kpis: telemetry.kpis),
             const SizedBox(height: 16),
