@@ -39,6 +39,15 @@ void main() {
 
       service.onNotificationTap = null;
     });
+
+    test('resolveNotificationPayload handles job_id, jobId, tailor types, and missing IDs', () {
+      final service = FCMService.instance;
+      expect(service.resolveNotificationPayload({'job_id': 'abc-1', 'type': 'high_match'}), equals('abc-1'));
+      expect(service.resolveNotificationPayload({'jobId': 'abc-2'}), equals('abc-2'));
+      expect(service.resolveNotificationPayload({'job_id': 'abc-3', 'type': 'application_ready'}), equals('tailor:abc-3'));
+      expect(service.resolveNotificationPayload({'type': 'admin_alert'}), isNull);
+      expect(service.resolveNotificationPayload({'job_id': '   '}), isNull);
+    });
   });
 
   group('NotificationsSheet widget tests', () {

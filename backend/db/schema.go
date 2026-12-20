@@ -509,6 +509,28 @@ var schemaQueries = []string{
 		first_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 		last_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 	);`,
+	`CREATE TABLE IF NOT EXISTS ai_api_daily_metrics (
+		metric_date DATE NOT NULL,
+		provider VARCHAR(50) NOT NULL,
+		model_name VARCHAR(150) NOT NULL,
+		total_calls BIGINT NOT NULL DEFAULT 0,
+		success_calls BIGINT NOT NULL DEFAULT 0,
+		failed_calls BIGINT NOT NULL DEFAULT 0,
+		updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (metric_date, provider, model_name)
+	);`,
+	`CREATE TABLE IF NOT EXISTS ai_api_daily_errors (
+		metric_date DATE NOT NULL,
+		provider VARCHAR(50) NOT NULL,
+		model_name VARCHAR(150) NOT NULL,
+		error_code VARCHAR(64) NOT NULL,
+		error_count BIGINT NOT NULL DEFAULT 0,
+		last_error_message TEXT DEFAULT '',
+		last_occurred_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (metric_date, provider, model_name, error_code)
+	);`,
+	`CREATE INDEX IF NOT EXISTS idx_ai_api_daily_metrics_date ON ai_api_daily_metrics(metric_date DESC);`,
+	`CREATE INDEX IF NOT EXISTS idx_ai_api_daily_errors_date ON ai_api_daily_errors(metric_date DESC);`,
 	`DO $$
 	BEGIN
 		IF NOT EXISTS (SELECT 1 FROM job_sources LIMIT 1) THEN

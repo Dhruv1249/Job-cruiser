@@ -12,6 +12,7 @@ import 'widgets/telemetry/scraper_run_history_card.dart';
 import 'widgets/telemetry/source_quality_leaderboard.dart';
 import 'widgets/telemetry/source_volume_chart.dart';
 import 'widgets/telemetry/telemetry_kpi_grid.dart';
+import 'widgets/telemetry/ai_api_telemetry_card.dart';
 
 /// Screen for Master Admin Control Panel.
 class MasterAdminScreen extends StatefulWidget {
@@ -57,7 +58,7 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
     super.dispose();
   }
 
-  Future<void> _loadAdminData() async {
+  Future<void> _loadAdminData({bool forceRefreshTelemetry = false}) async {
     setState(() {
       _isLoading = true;
     });
@@ -67,7 +68,7 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
       _apiService.fetchPendingKeywords(),
       _apiService.fetchMasterKeywordsForAdmin(),
       _apiService.fetchUsersForAdmin(),
-      _apiService.fetchScraperTelemetryData(),
+      _apiService.fetchScraperTelemetryData(forceRefresh: forceRefreshTelemetry),
       _apiService.fetchAIPipelineStatus(),
     ]);
 
@@ -1083,7 +1084,7 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
     final telemetry = _telemetryData!;
 
     return RefreshIndicator(
-      onRefresh: _loadAdminData,
+      onRefresh: () => _loadAdminData(forceRefreshTelemetry: true),
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -1119,7 +1120,7 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
                 IconButton(
                   icon: const Icon(Icons.refresh, color: AppColors.primary),
                   tooltip: 'Refresh Telemetry',
-                  onPressed: _loadAdminData,
+                  onPressed: () => _loadAdminData(forceRefreshTelemetry: true),
                 ),
               ],
             ),
@@ -1127,6 +1128,8 @@ class _MasterAdminScreenState extends State<MasterAdminScreen>
             _buildPipelineStatusCard(),
             const SizedBox(height: 16),
             TelemetryKpiGrid(kpis: telemetry.kpis),
+            const SizedBox(height: 16),
+            AiApiTelemetryCard(telemetry: telemetry.aiApiTelemetry),
             const SizedBox(height: 16),
             IngestionTimelineChart(timeline: telemetry.ingestionTimeline),
             const SizedBox(height: 16),

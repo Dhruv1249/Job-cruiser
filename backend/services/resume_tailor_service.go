@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
@@ -70,6 +72,7 @@ type ResumeTailorResult struct {
 ResumeTailorService orchestrates Gemini AI prompt tailoring and MCP compilation in open-overleaf.
 */
 type ResumeTailorService struct {
+	DB                  *pgxpool.Pool
 	GeminiBaseURL       string
 	GeminiAPIKey        string
 	GeminiModels        []string
@@ -763,19 +766,23 @@ func (service *ResumeTailorService) generateContentWithGeminiAndSystemInstructio
 
 		httpResponse, responseError := service.HTTPClient.Do(httpRequest)
 		if responseError != nil {
-			lastError = fmt.Errorf("gemini HTTP request failed for model %s: %w", modelName, responseError)
+			servicesErr := fmt.Errorf("gemini HTTP request failed for model %s: %w", modelName, responseError)
+			RecordAIAPICall(ctx, service.DB, "gemini", modelName, 0, servicesErr)
+			lastError = servicesErr
 			continue
 		}
 
 		responseBytes, readError := io.ReadAll(httpResponse.Body)
 		httpResponse.Body.Close()
 		if readError != nil {
+			RecordAIAPICall(ctx, service.DB, "gemini", modelName, 0, readError)
 			lastError = fmt.Errorf("failed reading gemini response for model %s: %w", modelName, readError)
 			continue
 		}
 
 		if httpResponse.StatusCode == http.StatusTooManyRequests {
 			lastError = fmt.Errorf("gemini model %s returned 429 rate limit", modelName)
+			RecordAIAPICall(ctx, service.DB, "gemini", modelName, httpResponse.StatusCode, lastError)
 			if modelIndex < len(modelsToTry)-1 {
 				continue
 			}
@@ -784,6 +791,7 @@ func (service *ResumeTailorService) generateContentWithGeminiAndSystemInstructio
 
 		if httpResponse.StatusCode != http.StatusOK {
 			lastError = fmt.Errorf("gemini model %s returned status %d: %s", modelName, httpResponse.StatusCode, string(responseBytes))
+			RecordAIAPICall(ctx, service.DB, "gemini", modelName, httpResponse.StatusCode, lastError)
 			if modelIndex < len(modelsToTry)-1 {
 				continue
 			}
@@ -801,15 +809,19 @@ func (service *ResumeTailorService) generateContentWithGeminiAndSystemInstructio
 		}
 
 		if unmarshalError := json.Unmarshal(responseBytes, &responseEnvelope); unmarshalError != nil {
+			RecordAIAPICall(ctx, service.DB, "gemini", modelName, 0, unmarshalError)
 			lastError = fmt.Errorf("failed unmarshaling gemini response from model %s: %w", modelName, unmarshalError)
 			continue
 		}
 
 		if len(responseEnvelope.Candidates) == 0 || len(responseEnvelope.Candidates[0].Content.Parts) == 0 {
-			lastError = fmt.Errorf("gemini model %s returned empty response candidate", modelName)
+			emptyErr := fmt.Errorf("gemini model %s returned empty response candidate", modelName)
+			RecordAIAPICall(ctx, service.DB, "gemini", modelName, 0, emptyErr)
+			lastError = emptyErr
 			continue
 		}
 
+		RecordAIAPICall(ctx, service.DB, "gemini", modelName, http.StatusOK, nil)
 		return responseEnvelope.Candidates[0].Content.Parts[0].Text, nil
 	}
 

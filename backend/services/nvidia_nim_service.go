@@ -903,6 +903,7 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		httpResponse, errDo := s.HTTPClient.Do(httpRequest)
 		if errDo != nil {
 			cancelProbe()
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, 0, errDo)
 			log.Printf("[NvidiaNimProbe] Probe network error after %v (Attempt %d/%d): %v",
 				time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, errDo)
 			if attempt < maxProbeAttempts {
@@ -921,12 +922,14 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		cancelProbe()
 
 		if httpResponse.StatusCode == http.StatusUnauthorized || httpResponse.StatusCode == http.StatusForbidden {
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, httpResponse.StatusCode, fmt.Errorf("%s", string(bodyBytes)))
 			log.Printf("[NvidiaNimProbe] Probe returned unrecoverable HTTP %d after %v (Attempt %d/%d): %s. Failing probe.",
 				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, string(bodyBytes))
 			return false
 		}
 
 		if errRead != nil || httpResponse.StatusCode != http.StatusOK {
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, httpResponse.StatusCode, errRead)
 			log.Printf("[NvidiaNimProbe] Probe returned HTTP %d after %v (Attempt %d/%d): %s",
 				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, string(bodyBytes))
 			if attempt < maxProbeAttempts {
@@ -939,6 +942,8 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 			}
 			continue
 		}
+
+		RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, http.StatusOK, nil)
 
 		var parsedResponse nvidiaAPIResponse
 		if errUnmarshal := json.Unmarshal(bodyBytes, &parsedResponse); errUnmarshal == nil && len(parsedResponse.Choices) > 0 {
@@ -1364,6 +1369,7 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 
 		httpResponse, errDo := s.HTTPClient.Do(httpRequest)
 		if errDo != nil {
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, 0, errDo)
 			log.Printf("[Worker-%d] Request error after %v: %v", workerID, time.Since(requestStart), errDo)
 			if attempt == maxAttempts {
 				return nil, fmt.Errorf("HTTP request failed after %d attempts: %w", maxAttempts, errDo)
@@ -1377,6 +1383,7 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 			bodyBytes, _ := io.ReadAll(httpResponse.Body)
 			retryAfterHeader := httpResponse.Header.Get("Retry-After")
 			httpResponse.Body.Close()
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, httpResponse.StatusCode, fmt.Errorf("%s", string(bodyBytes)))
 			log.Printf("[Worker-%d] API returned HTTP 429 (Attempt %d/%d): %s", workerID, attempt, maxAttempts, string(bodyBytes))
 			if attempt == maxAttempts {
 				return nil, fmt.Errorf("NVIDIA API error HTTP 429 after %d attempts: %s", maxAttempts, string(bodyBytes))
@@ -1397,6 +1404,7 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 		if httpResponse.StatusCode != http.StatusOK {
 			bodyBytes, _ := io.ReadAll(httpResponse.Body)
 			httpResponse.Body.Close()
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, httpResponse.StatusCode, fmt.Errorf("%s", string(bodyBytes)))
 			log.Printf("[Worker-%d] API returned error HTTP %d (Attempt %d/%d): %s", workerID, httpResponse.StatusCode, attempt, maxAttempts, string(bodyBytes))
 			if attempt == maxAttempts {
 				return nil, fmt.Errorf("NVIDIA API error HTTP %d: %s", httpResponse.StatusCode, string(bodyBytes))
@@ -1418,7 +1426,9 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 				if time.Since(lastChunkTime) > 5*time.Minute {
 					log.Printf("[Worker-%d] Stream idle for 5 minutes with zero tokens received. Terminating connection.", workerID)
 					httpResponse.Body.Close()
-					return nil, fmt.Errorf("streaming connection idle timeout: no data received for 5 minutes")
+					idleErr := fmt.Errorf("streaming connection idle timeout: no data received for 5 minutes")
+					RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, 0, idleErr)
+					return nil, idleErr
 				}
 
 				line := strings.TrimSpace(scanner.Text())
@@ -1482,14 +1492,17 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 			}, 1)
 			syntheticResponse.Choices[0].Message.Content = accumulatedJSON
 
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, http.StatusOK, nil)
 			return json.Marshal(syntheticResponse)
 		}
 
 		bodyBytes, errRead := io.ReadAll(httpResponse.Body)
 		httpResponse.Body.Close()
 		if errRead != nil {
+			RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, 0, errRead)
 			return nil, fmt.Errorf("failed reading response body: %w", errRead)
 		}
+		RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, http.StatusOK, nil)
 		return bodyBytes, nil
 	}
 
@@ -1589,8 +1602,8 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
    - ONLY for jobs where location matches cleanly (Exact Match / Global Remote), candidate meets or exceeds required YoE, and strong tech stack overlap exists.
 
 4. IS_MATCHED FLAG:
-   - Set is_matched to true IF AND ONLY IF match_score >= 35 AND there is NO location mismatch.
-   - If a job has a location mismatch (match_score <= 15), is_matched MUST be false.
+   - Set is_matched to true IF AND ONLY IF match_score meets or exceeds the candidate's Minimum Match Score Cutoff (default 35 if unspecified) AND there is NO location mismatch, dealbreaker violation, or disqualification required by the candidate's Custom Matching Prompt.
+   - If a job has a location mismatch, Excluded Keyword/Company dealbreaker, or Custom Matching Prompt rejection (match_score <= 20), is_matched MUST be false.
 
 5. REASONING:
    - "match_reasoning" must be 2-3 clear, natural sentences explaining: (1) location verification & compatibility, (2) technical stack overlap & missing skills, and (3) experience comparison.
@@ -1604,7 +1617,7 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
      * Role & Discipline Alignment: If candidate criteria restricts notifications to specific disciplines/roles (e.g. software/tech engineering) or disqualifies non-technical roles (e.g. Sales, Marketing, Video Editing, Human Resources, Business Development, Operations), any job belonging to a disqualified or unrelated field MUST have "notification_criteria_met": false. Even if candidate preferences in the feed allow "All Roles", "notification_criteria_met" strictly protects push notifications and must reject unrelated roles!
      * Compensation Floor: If candidate criteria sets a compensation floor (in any currency, e.g. annual salary or monthly stipend): If compensation is stated anywhere in the listing and is below the threshold, "notification_criteria_met" MUST be false. If no compensation is stated in the listing, do NOT reject unless candidate explicitly requires stated compensation.
      * Reject on Any Violation: If the job violates ANY single condition in the candidate's notification criteria, "notification_criteria_met" MUST be false.
-   - INDEPENDENCE MANDATE: "notification_criteria_met" is an isolated alerting flag for push notifications only. It MUST NEVER influence, reduce, cap, or alter "match_score" or "is_matched". Evaluate "match_score" strictly and independently on skills, experience, and location compatibility regardless of whether notification criteria are met.
+   - INDEPENDENCE MANDATE: "notification_criteria_met" is an isolated alerting flag for push notifications only and does not by itself alter "match_score" or "is_matched". However, "match_score" and "is_matched" MUST still strictly enforce all scoring rules in Section 8 (including the candidate's Custom Matching Prompt, Target Seniorities, Target Employment Types, Excluded Keywords/Companies, and Minimum Compensation Target) whenever specified in the candidate profile.
 
 7. SALARY & EMPLOYMENT TYPE EXTRACTION RULES:
    - "salary_min" and "salary_max":
@@ -1627,12 +1640,13 @@ SCORING INSTRUCTIONS & CONSTRAINTS:
      * "freelance": Freelance or project-based engagement.
      * If unspecified, default to "full_time" unless title indicates internship, part-time, or contract.
 
-8. CUSTOM MATCHING PROMPT, FX COMPENSATION CONVERSION & DEALBREAKERS:
+8. CUSTOM MATCHING PROMPT, FX COMPENSATION CONVERSION & DEALBREAKERS (HIGHEST SCORING PRECEDENCE):
    - Each candidate may define "Custom Matching Prompt", "Target Seniorities", "Target Employment Types", "Excluded Keywords/Companies", "Minimum Compensation Target", and optional "AI Feedback Calibration Stats".
-   - Custom Matching Prompt directly governs "match_score", "is_matched", and "match_reasoning" (unlike "Notification Criteria", which stays strictly isolated to "notification_criteria_met").
-   - Use the supplied Reference FX Rates to convert salaries across currencies and periods (e.g. monthly, hourly, LPA, annual) into comparable annual amounts when comparing against Candidate Minimum Compensation Target.
+   - Custom Matching Prompt directly governs and OVERRIDES default "match_score", "is_matched", and "match_reasoning" (unlike "Notification Criteria", which only sets "notification_criteria_met"). Follow every filtering rule, score cap, and rejection threshold in Custom Matching Prompt even if technical skills overlap.
+   - Enforce Target Employment Types and Target Seniorities when specified (e.g., if Target Employment Types is "full_time" only, do NOT score standalone "intern" roles as matched).
+   - Use the supplied Reference FX Rates to convert any disclosed salary/stipend across currencies and periods (e.g. monthly x 12, hourly, LPA, annual) into comparable annual amounts before comparing against Candidate Minimum Compensation Target or Custom Matching Prompt pay floors.
    - If a job violates Excluded Keywords or Excluded Companies (dealbreakers), cap "match_score" at <= 10 and set "is_matched" to false.
-   - Gently incorporate Feedback Calibration preferences when scoring ambiguous borderline roles without overriding explicit skill, experience, or hard location rules.`, expectedResultCount, currentTimeText)
+   - Gently incorporate Feedback Calibration preferences when scoring ambiguous borderline roles without overriding explicit skill, experience, Custom Matching Prompt, or hard location rules.`, expectedResultCount, currentTimeText)
 }
 
 /*

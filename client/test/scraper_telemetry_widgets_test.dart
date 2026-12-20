@@ -7,6 +7,7 @@ import 'package:flutter_app/widgets/telemetry/source_quality_leaderboard.dart';
 import 'package:flutter_app/widgets/telemetry/source_volume_chart.dart';
 import 'package:flutter_app/widgets/telemetry/score_distribution_chart.dart';
 import 'package:flutter_app/widgets/telemetry/scraper_run_history_card.dart';
+import 'package:flutter_app/widgets/telemetry/ai_api_telemetry_card.dart';
 
 void main() {
   group('Scraper Telemetry Widgets Tests', () {
@@ -341,6 +342,81 @@ void main() {
       expect(find.text('15 jobs'), findsOneWidget);
       expect(find.text('Globex'), findsOneWidget);
       expect(find.text('10 jobs'), findsOneWidget);
+    });
+
+    testWidgets('AiApiTelemetryCard renders daily per-model calls, error codes, and 30d totals toggle', (tester) async {
+      const mockAiTelemetry = AiApiTelemetrySummary(
+        totalCallsToday: 44,
+        totalErrorsToday: 5,
+        totalCalls7d: 210,
+        totalCalls30d: 890,
+        dailySummary: [
+          AiDailyApiUsage(
+            date: '2026-12-20',
+            totalCalls: 44,
+            successCalls: 39,
+            failedCalls: 5,
+            models: [
+              AiModelDailyUsage(
+                provider: 'gemini',
+                modelName: 'gemini-3.5-flash-lite',
+                totalCalls: 40,
+                successCalls: 38,
+                failedCalls: 2,
+                errorCodes: [
+                  AiApiErrorCodeStat(errorCode: '429', count: 2, lastErrorMessage: 'quota exceeded'),
+                ],
+              ),
+              AiModelDailyUsage(
+                provider: 'nvidia_nim',
+                modelName: 'minimaxai/minimax-m3.1-flash',
+                totalCalls: 4,
+                successCalls: 1,
+                failedCalls: 3,
+                errorCodes: [
+                  AiApiErrorCodeStat(errorCode: 'TIMEOUT', count: 3, lastErrorMessage: 'read timed out'),
+                ],
+              ),
+            ],
+          ),
+        ],
+        modelTotals: [
+          AiModelDailyUsage(
+            provider: 'gemini',
+            modelName: 'gemini-3.5-flash-lite',
+            totalCalls: 890,
+            successCalls: 870,
+            failedCalls: 20,
+            errorCodes: [
+              AiApiErrorCodeStat(errorCode: '503', count: 20, lastErrorMessage: 'unavailable'),
+            ],
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AiApiTelemetryCard(telemetry: mockAiTelemetry),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('AI Model API Calls & Error Codes'), findsOneWidget);
+      expect(find.text('44'), findsOneWidget);
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('2026-12-20'), findsOneWidget);
+      expect(find.text('gemini-3.5-flash-lite'), findsOneWidget);
+      expect(find.text('429 ×2'), findsOneWidget);
+      expect(find.text('TIMEOUT ×3'), findsOneWidget);
+
+      await tester.tap(find.text('30d Totals'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('890 calls'), findsOneWidget);
+      expect(find.text('503 ×20'), findsOneWidget);
     });
   });
 }

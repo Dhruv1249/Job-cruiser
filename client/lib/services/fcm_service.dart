@@ -100,38 +100,52 @@ class FCMService {
   Future<void> initialize() async {
     if (kIsWeb) return;
 
-    await _messaging.requestPermission(alert: true, badge: true, sound: true);
+    try {
+      await _messaging.requestPermission(alert: true, badge: true, sound: true);
+    } catch (_) {}
 
-    await _localNotifications
-        .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>()
-        ?.createNotificationChannel(_highImportanceChannel);
+    try {
+      await _localNotifications
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>()
+          ?.createNotificationChannel(_highImportanceChannel);
 
-    const AndroidInitializationSettings androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
-    await _localNotifications.initialize(
-      settings: const InitializationSettings(android: androidSettings),
-      onDidReceiveNotificationResponse: _onLocalNotificationTap,
-    );
-
-    final NotificationAppLaunchDetails? launchDetails =
-        await _localNotifications.getNotificationAppLaunchDetails();
-    if (launchDetails != null &&
-        launchDetails.didNotificationLaunchApp &&
-        launchDetails.notificationResponse != null) {
-      _onLocalNotificationTap(launchDetails.notificationResponse!);
-    }
+      const AndroidInitializationSettings androidSettings =
+          AndroidInitializationSettings('@mipmap/ic_launcher');
+      await _localNotifications.initialize(
+        settings: const InitializationSettings(android: androidSettings),
+        onDidReceiveNotificationResponse: _onLocalNotificationTap,
+      );
+    } catch (_) {}
 
     FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
     FirebaseMessaging.onMessageOpenedApp.listen(_handleMessageTap);
-
-    final RemoteMessage? initialMessage =
-        await _messaging.getInitialMessage();
-    if (initialMessage != null) {
-      _handleMessageTap(initialMessage);
-    }
-
     _messaging.onTokenRefresh.listen(_onTokenRefresh);
+
+    await checkPendingLaunchNotification();
+  }
+
+  /// Re-checks cold-start launch notification sources once the Flutter UI and Android Activity are mounted.
+  Future<void> checkPendingLaunchNotification() async {
+    if (kIsWeb) return;
+
+    try {
+      final NotificationAppLaunchDetails? launchDetails =
+          await _localNotifications.getNotificationAppLaunchDetails();
+      if (launchDetails != null &&
+          launchDetails.didNotificationLaunchApp &&
+          launchDetails.notificationResponse != null) {
+        _onLocalNotificationTap(launchDetails.notificationResponse!);
+      }
+    } catch (_) {}
+
+    try {
+      final RemoteMessage? initialMessage =
+          await _messaging.getInitialMessage();
+      if (initialMessage != null) {
+        _handleMessageTap(initialMessage);
+      }
+    } catch (_) {}
   }
 
   /// Retrieves the current FCM device token and POSTs it to the backend.

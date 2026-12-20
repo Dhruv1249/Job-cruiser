@@ -105,6 +105,7 @@ type GeminiBatchMatchService struct {
 	disabledModels               map[string]bool
 	runDisabledModels            map[string]bool
 	ModelTokenBudgets            map[string]int
+	ThinkingLevel                genai.ThinkingLevel
 	FCMService                   *FCMService
 }
 
@@ -159,6 +160,7 @@ func NewGeminiBatchMatchService(databasePool *pgxpool.Pool, apiKey string) *Gemi
 	tokenBudget := parseConfiguredTokenBudget()
 	rateLimitDuration := parseConfiguredRateLimitDuration()
 	modelBudgets := parseConfiguredModelTokenBudgets()
+	thinkingLevel := parseConfiguredGeminiThinkingLevel()
 
 	return &GeminiBatchMatchService{
 		DB:                databasePool,
@@ -171,6 +173,23 @@ func NewGeminiBatchMatchService(databasePool *pgxpool.Pool, apiKey string) *Gemi
 		disabledModels:    make(map[string]bool),
 		runDisabledModels: make(map[string]bool),
 		ModelTokenBudgets: modelBudgets,
+		ThinkingLevel:     thinkingLevel,
+	}
+}
+
+func parseConfiguredGeminiThinkingLevel() genai.ThinkingLevel {
+	rawLevel := strings.ToLower(strings.TrimSpace(os.Getenv("GEMINI_BATCH_THINKING_LEVEL")))
+	switch rawLevel {
+	case "minimal":
+		return genai.ThinkingLevelMinimal
+	case "low":
+		return genai.ThinkingLevelLow
+	case "high":
+		return genai.ThinkingLevelHigh
+	case "medium", "":
+		return genai.ThinkingLevelMedium
+	default:
+		return genai.ThinkingLevelMedium
 	}
 }
 
@@ -905,9 +924,14 @@ func (s *GeminiBatchMatchService) generateBatchContentWithSystem(ctx context.Con
 		return "", fmt.Errorf("failed unmarshaling structured response schema: %w", errUnmarshal)
 	}
 
+	thinkingLevel := s.ThinkingLevel
+	if thinkingLevel == "" {
+		thinkingLevel = parseConfiguredGeminiThinkingLevel()
+	}
+
 	config := &genai.GenerateContentConfig{
 		ThinkingConfig: &genai.ThinkingConfig{
-			ThinkingLevel: genai.ThinkingLevelMinimal,
+			ThinkingLevel: thinkingLevel,
 		},
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   &responseSchema,
@@ -934,9 +958,11 @@ func (s *GeminiBatchMatchService) generateBatchContentWithSystem(ctx context.Con
 
 	result, errGen := client.Models.GenerateContent(ctx, modelName, contents, config)
 	if errGen != nil {
+		RecordAIAPICall(ctx, s.DB, "gemini", modelName, 0, errGen)
 		return "", fmt.Errorf("gemini generation failed for model %s: %w", modelName, errGen)
 	}
 
+	RecordAIAPICall(ctx, s.DB, "gemini", modelName, http.StatusOK, nil)
 	return result.Text(), nil
 }
 

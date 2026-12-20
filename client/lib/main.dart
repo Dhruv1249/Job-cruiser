@@ -97,6 +97,9 @@ class AppColors {
   static const Color sliderInactive = Color(0xFFE2E8F0);
 }
 
+/// Global navigator key allowing push notification deep links to push job routes cleanly.
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
 /// Main entry widget configuring theme and initial routing.
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -104,6 +107,7 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: rootNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'Job Cruiser',
       scrollBehavior: const AppScrollBehavior(),
@@ -245,6 +249,7 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       FCMService.instance.onNotificationTap = _handleNotificationJobTap;
+      unawaited(FCMService.instance.checkPendingLaunchNotification());
     });
   }
 
@@ -261,14 +266,17 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _loadUnreadNotificationsCount();
+      unawaited(FCMService.instance.checkPendingLaunchNotification());
     }
   }
 
   void _handleNotificationJobTap(String payload) async {
+    final navigator = rootNavigatorKey.currentState ?? (mounted ? Navigator.of(context) : null);
+    if (navigator == null) return;
+
     if (payload.startsWith('tailor:')) {
       final jobId = payload.substring('tailor:'.length);
-      if (!mounted) return;
-      Navigator.of(context).push(
+      navigator.push(
         MaterialPageRoute(
           builder: (_) => TailoredDocumentsScreen(initialJobId: jobId),
         ),
@@ -287,7 +295,15 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
       );
       return;
     }
-    _openJobDetails(job);
+    final activeNavigator = rootNavigatorKey.currentState ?? Navigator.of(context);
+    await activeNavigator.push(
+      MaterialPageRoute(
+        builder: (_) => details_page.CompanyDetailsPage(job: job),
+      ),
+    );
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _loadUnreadNotificationsCount() async {

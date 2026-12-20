@@ -787,9 +787,20 @@ func (h *AdminHandler) computeAndStoreScraperStats(ctx context.Context) (gin.H, 
 	activeCompanyCounts := make(map[string]int)
 	archivedCompanyCounts := make(map[string]int)
 	var runs []gin.H
+	var aiTelemetrySummary services.AIAPITelemetrySummary
 
 	var waitGroup sync.WaitGroup
-	waitGroup.Add(9)
+	waitGroup.Add(10)
+
+	go func() {
+		defer waitGroup.Done()
+		summary, errTelemetry := services.FetchAIAPITelemetrySummary(ctx, h.DB, 30)
+		if errTelemetry == nil {
+			aiTelemetrySummary = summary
+		} else {
+			aiTelemetrySummary = services.BuildAIAPITelemetrySummary(nil, nil, time.Now())
+		}
+	}()
 
 	go func() {
 		defer waitGroup.Done()
@@ -1178,6 +1189,7 @@ func (h *AdminHandler) computeAndStoreScraperStats(ctx context.Context) (gin.H, 
 		"run_health":         runHealth,
 		"top_companies":      topCompanies,
 		"runs":               runs,
+		"ai_api_telemetry":   aiTelemetrySummary,
 	}
 
 	h.statsMu.Lock()

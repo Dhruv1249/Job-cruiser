@@ -4,6 +4,7 @@ package services_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -601,5 +602,90 @@ func TestAIMatcherStrictTwoDayCutoffAndOriginalCurrencyPrompt(t *testing.T) {
 	}
 	if !strings.Contains(instruction, `"daily"`) || !strings.Contains(instruction, `"stipend"`) || !strings.Contains(instruction, `"hourly"`) || !strings.Contains(instruction, `"monthly"`) || !strings.Contains(instruction, `"yearly"`) {
 		t.Fatalf("expected all supported salary periods in AI system instruction")
+	}
+}
+
+/*
+TestGeminiBatchMatchServiceUsesMediumThinkingLevelByDefault verifies Gemini batch requests default to MEDIUM thinking level and respect env configuration.
+*/
+func TestGeminiBatchMatchServiceUsesMediumThinkingLevelByDefault(t *testing.T) {
+	var capturedRequestBody map[string]any
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		bodyBytes, _ := io.ReadAll(request.Body)
+		_ = json.Unmarshal(bodyBytes, &capturedRequestBody)
+
+		responsePayload := map[string]any{
+			"candidates": []map[string]any{
+				{
+					"content": map[string]any{
+						"parts": []map[string]string{
+							{
+								"text": `{"results":[{"job_id":"00000000-0000-0000-0000-000000000001","user_id":"11111111-1111-1111-1111-111111111111","match_score":82,"match_reasoning":"Strong Go match.","inferred_required_yoe":0,"standardized_location":"Remote (Global)","work_model":"remote","is_matched":true,"notification_criteria_met":true}]}`,
+							},
+						},
+					},
+				},
+			},
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(writer).Encode(responsePayload)
+	}))
+	defer mockServer.Close()
+
+	t.Setenv("GEMINI_BATCH_THINKING_LEVEL", "")
+	service := services.NewGeminiBatchMatchService(nil, "test-key")
+	service.BaseURL = mockServer.URL
+
+	_, errGenerate := service.GenerateBatchContentForTest(context.Background(), "gemini-3.5-flash-lite", "evaluate prompt")
+	if errGenerate != nil {
+		t.Fatalf("expected generation to succeed, got error: %v", errGenerate)
+	}
+
+	generationConfig, hasConfig := capturedRequestBody["generationConfig"].(map[string]any)
+	if !hasConfig {
+		t.Fatalf("expected generationConfig in request payload, got: %+v", capturedRequestBody)
+	}
+	thinkingConfig, hasThinking := generationConfig["thinkingConfig"].(map[string]any)
+	if !hasThinking {
+		t.Fatalf("expected thinkingConfig in generationConfig, got: %+v", generationConfig)
+	}
+	if thinkingConfig["thinkingLevel"] != "MEDIUM" {
+		t.Fatalf("expected default thinkingLevel MEDIUM, got %v", thinkingConfig["thinkingLevel"])
+	}
+
+	t.Setenv("GEMINI_BATCH_THINKING_LEVEL", "high")
+	overrideService := services.NewGeminiBatchMatchService(nil, "test-key")
+	overrideService.BaseURL = mockServer.URL
+	_, errOverride := overrideService.GenerateBatchContentForTest(context.Background(), "gemini-3.5-flash-lite", "evaluate prompt")
+	if errOverride != nil {
+		t.Fatalf("expected override generation to succeed, got error: %v", errOverride)
+	}
+	overrideConfig := capturedRequestBody["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+	if overrideConfig["thinkingLevel"] != "HIGH" {
+		t.Fatalf("expected configured thinkingLevel HIGH, got %v", overrideConfig["thinkingLevel"])
+	}
+}
+
+/*
+TestBatchMatchSystemInstructionEnforcesCustomPromptPrecedence verifies Rule 4, Rule 6, and Rule 8 do not contradict Custom Matching Prompt or strictness cutoffs.
+*/
+func TestBatchMatchSystemInstructionEnforcesCustomPromptPrecedence(t *testing.T) {
+	instruction := services.BuildBatchMatchSystemInstructionForTest(3)
+
+	if strings.Contains(instruction, "match_score >= 35 AND there is NO location mismatch") {
+		t.Fatalf("unexpected hardcoded match_score >= 35 rule overriding configured strictness cutoff")
+	}
+	if strings.Contains(instruction, "strictly and independently on skills, experience, and location compatibility") {
+		t.Fatalf("unexpected Rule 6 wording telling AI to ignore custom matching prompt / pay / employment type")
+	}
+	if !strings.Contains(instruction, "Minimum Match Score Cutoff") {
+		t.Fatalf("expected Rule 4 to reference Minimum Match Score Cutoff")
+	}
+	if !strings.Contains(instruction, "HIGHEST SCORING PRECEDENCE") {
+		t.Fatalf("expected Rule 8 to explicitly grant Custom Matching Prompt highest scoring precedence")
+	}
+	if !strings.Contains(instruction, "Target Employment Types") {
+		t.Fatalf("expected Rule 8 to require enforcing Target Employment Types")
 	}
 }

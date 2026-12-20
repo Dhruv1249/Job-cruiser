@@ -152,6 +152,44 @@ func TestScraperTelemetryResponseStructure(t *testing.T) {
 				"error_message":    "",
 			},
 		},
+		"ai_api_telemetry": map[string]interface{}{
+			"total_calls_today":  42,
+			"total_errors_today": 3,
+			"total_calls_7d":     310,
+			"total_calls_30d":    1200,
+			"daily_summary": []map[string]interface{}{
+				{
+					"date":          "2026-12-20",
+					"total_calls":   42,
+					"success_calls": 39,
+					"failed_calls":  3,
+					"models": []map[string]interface{}{
+						{
+							"provider":      "gemini",
+							"model_name":    "gemini-3.5-flash-lite",
+							"total_calls":   42,
+							"success_calls": 39,
+							"failed_calls":  3,
+							"error_codes": []map[string]interface{}{
+								{"error_code": "429", "count": 3, "last_error_message": "quota exceeded"},
+							},
+						},
+					},
+				},
+			},
+			"model_totals": []map[string]interface{}{
+				{
+					"provider":      "gemini",
+					"model_name":    "gemini-3.5-flash-lite",
+					"total_calls":   1200,
+					"success_calls": 1150,
+					"failed_calls":  50,
+					"error_codes": []map[string]interface{}{
+						{"error_code": "429", "count": 50, "last_error_message": "quota exceeded"},
+					},
+				},
+			},
+		},
 	}
 
 	jsonBytes, err := json.Marshal(mockResponsePayload)
@@ -176,6 +214,7 @@ func TestScraperTelemetryResponseStructure(t *testing.T) {
 		"run_health",
 		"top_companies",
 		"runs",
+		"ai_api_telemetry",
 	}
 
 	for _, requiredKey := range requiredKeys {

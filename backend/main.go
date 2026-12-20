@@ -189,6 +189,7 @@ func main() {
 	adminHandler := &handlers.AdminHandler{DB: databasePool, MatchService: hybridMatchService}
 
 	tailorService := services.NewResumeTailorService("https://generativelanguage.googleapis.com", geminiAPIKey, nil)
+	tailorService.DB = databasePool
 	tailorHandler := handlers.NewTailorHandler(tailorService, databasePool, overleafAESKey, "", fcmService)
 	versionsHandler := handlers.NewVersionsHandler(databasePool, overleafAESKey, "")
 	notificationsHandler := handlers.NewNotificationsHandler(databasePool)

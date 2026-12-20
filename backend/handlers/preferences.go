@@ -1789,9 +1789,11 @@ Return ONLY a strict JSON object matching this schema without markdown formattin
 	for _, modelName := range modelsCascade {
 		result, errGen := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
 		if errGen != nil {
+			services.RecordAIAPICall(ctx, h.DB, "gemini", modelName, 0, errGen)
 			lastGenError = errGen
 			continue
 		}
+		services.RecordAIAPICall(ctx, h.DB, "gemini", modelName, http.StatusOK, nil)
 		rawJSON = result.Text()
 		break
 	}

@@ -389,6 +389,130 @@ class ScraperRunLog {
   }
 }
 
+/// Error code breakdown count for a single AI model.
+class AiApiErrorCodeStat {
+  const AiApiErrorCodeStat({
+    required this.errorCode,
+    required this.count,
+    this.lastErrorMessage = '',
+  });
+
+  final String errorCode;
+  final int count;
+  final String lastErrorMessage;
+
+  factory AiApiErrorCodeStat.fromJson(Map<String, dynamic> json) {
+    return AiApiErrorCodeStat(
+      errorCode: json['error_code'] as String? ?? 'UNKNOWN',
+      count: (json['count'] as num?)?.toInt() ?? 0,
+      lastErrorMessage: json['last_error_message'] as String? ?? '',
+    );
+  }
+}
+
+/// Daily or 30-day aggregated AI call statistics for a single model.
+class AiModelDailyUsage {
+  const AiModelDailyUsage({
+    required this.provider,
+    required this.modelName,
+    required this.totalCalls,
+    required this.successCalls,
+    required this.failedCalls,
+    this.errorCodes = const [],
+  });
+
+  final String provider;
+  final String modelName;
+  final int totalCalls;
+  final int successCalls;
+  final int failedCalls;
+  final List<AiApiErrorCodeStat> errorCodes;
+
+  factory AiModelDailyUsage.fromJson(Map<String, dynamic> json) {
+    final rawErrors = (json['error_codes'] as List?) ?? [];
+    return AiModelDailyUsage(
+      provider: json['provider'] as String? ?? 'unknown',
+      modelName: json['model_name'] as String? ?? 'unknown',
+      totalCalls: (json['total_calls'] as num?)?.toInt() ?? 0,
+      successCalls: (json['success_calls'] as num?)?.toInt() ?? 0,
+      failedCalls: (json['failed_calls'] as num?)?.toInt() ?? 0,
+      errorCodes: rawErrors
+          .whereType<Map>()
+          .map((item) => AiApiErrorCodeStat.fromJson(Map<String, dynamic>.from(item)))
+          .toList(),
+    );
+  }
+}
+
+/// Aggregated AI API usage across all models for a single calendar date.
+class AiDailyApiUsage {
+  const AiDailyApiUsage({
+    required this.date,
+    required this.totalCalls,
+    required this.successCalls,
+    required this.failedCalls,
+    this.models = const [],
+  });
+
+  final String date;
+  final int totalCalls;
+  final int successCalls;
+  final int failedCalls;
+  final List<AiModelDailyUsage> models;
+
+  factory AiDailyApiUsage.fromJson(Map<String, dynamic> json) {
+    final rawModels = (json['models'] as List?) ?? [];
+    return AiDailyApiUsage(
+      date: json['date'] as String? ?? '',
+      totalCalls: (json['total_calls'] as num?)?.toInt() ?? 0,
+      successCalls: (json['success_calls'] as num?)?.toInt() ?? 0,
+      failedCalls: (json['failed_calls'] as num?)?.toInt() ?? 0,
+      models: rawModels
+          .whereType<Map>()
+          .map((item) => AiModelDailyUsage.fromJson(Map<String, dynamic>.from(item)))
+          .toList(),
+    );
+  }
+}
+
+/// Summary of daily and 30-day AI API call counts and error codes across models.
+class AiApiTelemetrySummary {
+  const AiApiTelemetrySummary({
+    this.totalCallsToday = 0,
+    this.totalErrorsToday = 0,
+    this.totalCalls7d = 0,
+    this.totalCalls30d = 0,
+    this.dailySummary = const [],
+    this.modelTotals = const [],
+  });
+
+  final int totalCallsToday;
+  final int totalErrorsToday;
+  final int totalCalls7d;
+  final int totalCalls30d;
+  final List<AiDailyApiUsage> dailySummary;
+  final List<AiModelDailyUsage> modelTotals;
+
+  factory AiApiTelemetrySummary.fromJson(Map<String, dynamic> json) {
+    final rawDaily = (json['daily_summary'] as List?) ?? [];
+    final rawModelTotals = (json['model_totals'] as List?) ?? [];
+    return AiApiTelemetrySummary(
+      totalCallsToday: (json['total_calls_today'] as num?)?.toInt() ?? 0,
+      totalErrorsToday: (json['total_errors_today'] as num?)?.toInt() ?? 0,
+      totalCalls7d: (json['total_calls_7d'] as num?)?.toInt() ?? 0,
+      totalCalls30d: (json['total_calls_30d'] as num?)?.toInt() ?? 0,
+      dailySummary: rawDaily
+          .whereType<Map>()
+          .map((item) => AiDailyApiUsage.fromJson(Map<String, dynamic>.from(item)))
+          .toList(),
+      modelTotals: rawModelTotals
+          .whereType<Map>()
+          .map((item) => AiModelDailyUsage.fromJson(Map<String, dynamic>.from(item)))
+          .toList(),
+    );
+  }
+}
+
 /// Complete telemetry dataset returned by the master admin stats endpoint.
 class ScraperTelemetryData {
   const ScraperTelemetryData({
@@ -400,6 +524,7 @@ class ScraperTelemetryData {
     required this.runHealth,
     required this.topCompanies,
     required this.runs,
+    this.aiApiTelemetry = const AiApiTelemetrySummary(),
   });
 
   final TelemetryKpis kpis;
@@ -410,6 +535,7 @@ class ScraperTelemetryData {
   final ScraperRunHealthMetric runHealth;
   final List<TopCompanyMetric> topCompanies;
   final List<ScraperRunLog> runs;
+  final AiApiTelemetrySummary aiApiTelemetry;
 
   factory ScraperTelemetryData.fromJson(Map<String, dynamic> json) {
     final kpisMap = (json['kpis'] as Map<String, dynamic>?) ?? {};
@@ -420,6 +546,7 @@ class ScraperTelemetryData {
     final runHealthMap = (json['run_health'] as Map<String, dynamic>?) ?? {};
     final topCompaniesList = (json['top_companies'] as List?) ?? [];
     final runsList = (json['runs'] as List?) ?? [];
+    final aiTelemetryMap = (json['ai_api_telemetry'] as Map<String, dynamic>?) ?? {};
 
     return ScraperTelemetryData(
       kpis: TelemetryKpis.fromJson(kpisMap.isNotEmpty ? kpisMap : json),
@@ -440,6 +567,7 @@ class ScraperTelemetryData {
       runs: runsList
           .map((item) => ScraperRunLog.fromJson(Map<String, dynamic>.from(item as Map)))
           .toList(),
+      aiApiTelemetry: AiApiTelemetrySummary.fromJson(aiTelemetryMap),
     );
   }
 }

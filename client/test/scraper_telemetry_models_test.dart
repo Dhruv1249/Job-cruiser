@@ -204,6 +204,72 @@ void main() {
       expect(data.sourcesQuality, isEmpty);
       expect(data.ingestionTimeline, isEmpty);
       expect(data.runs, isEmpty);
+      expect(data.aiApiTelemetry.totalCallsToday, equals(0));
+      expect(data.aiApiTelemetry.dailySummary, isEmpty);
+    });
+
+    test('parses ai_api_telemetry daily calls and error codes accurately', () {
+      final data = ScraperTelemetryData.fromJson({
+        'ai_api_telemetry': {
+          'total_calls_today': 52,
+          'total_errors_today': 4,
+          'total_calls_7d': 320,
+          'total_calls_30d': 980,
+          'daily_summary': [
+            {
+              'date': '2026-12-20',
+              'total_calls': 52,
+              'success_calls': 48,
+              'failed_calls': 4,
+              'models': [
+                {
+                  'provider': 'gemini',
+                  'model_name': 'gemini-3.5-flash-lite',
+                  'total_calls': 50,
+                  'success_calls': 48,
+                  'failed_calls': 2,
+                  'error_codes': [
+                    {'error_code': '429', 'count': 2, 'last_error_message': 'quota exceeded'},
+                  ],
+                },
+                {
+                  'provider': 'nvidia_nim',
+                  'model_name': 'minimaxai/minimax-m3.1-flash',
+                  'total_calls': 2,
+                  'success_calls': 0,
+                  'failed_calls': 2,
+                  'error_codes': [
+                    {'error_code': 'TIMEOUT', 'count': 2, 'last_error_message': 'read timed out'},
+                  ],
+                },
+              ],
+            },
+          ],
+          'model_totals': [
+            {
+              'provider': 'gemini',
+              'model_name': 'gemini-3.5-flash-lite',
+              'total_calls': 980,
+              'success_calls': 950,
+              'failed_calls': 30,
+              'error_codes': [
+                {'error_code': '429', 'count': 25, 'last_error_message': 'quota exceeded'},
+                {'error_code': '503', 'count': 5, 'last_error_message': 'high demand'},
+              ],
+            },
+          ],
+        },
+      });
+
+      expect(data.aiApiTelemetry.totalCallsToday, equals(52));
+      expect(data.aiApiTelemetry.totalErrorsToday, equals(4));
+      expect(data.aiApiTelemetry.totalCalls7d, equals(320));
+      expect(data.aiApiTelemetry.totalCalls30d, equals(980));
+      expect(data.aiApiTelemetry.dailySummary.length, equals(1));
+      expect(data.aiApiTelemetry.dailySummary.first.models.length, equals(2));
+      expect(data.aiApiTelemetry.dailySummary.first.models.first.errorCodes.first.errorCode, equals('429'));
+      expect(data.aiApiTelemetry.dailySummary.first.models.first.errorCodes.first.count, equals(2));
+      expect(data.aiApiTelemetry.modelTotals.first.errorCodes.length, equals(2));
     });
   });
 }

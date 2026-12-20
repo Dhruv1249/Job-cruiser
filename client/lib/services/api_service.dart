@@ -1080,9 +1080,12 @@ class ApiService {
   }
 
   /// Fetches strongly-typed scraper telemetry dataset for dashboard analytics.
-  Future<ScraperTelemetryData?> fetchScraperTelemetryData() async {
+  Future<ScraperTelemetryData?> fetchScraperTelemetryData({bool forceRefresh = false}) async {
     try {
-      final response = await _dio.get('/admin/scraper-stats');
+      final response = await _dio.get(
+        '/admin/scraper-stats',
+        queryParameters: forceRefresh ? {'force': 'true'} : null,
+      );
       if (response.data is Map<String, dynamic>) {
         return ScraperTelemetryData.fromJson(response.data as Map<String, dynamic>);
       }

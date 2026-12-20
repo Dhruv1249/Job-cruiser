@@ -23,9 +23,25 @@ are read from the FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and
 FIREBASE_PRIVATE_KEY environment variables.
 */
 type FCMService struct {
-	projectID   string
-	tokenSource oauth2.TokenSource
-	httpClient  *http.Client
+	projectID        string
+	tokenSource      oauth2.TokenSource
+	httpClient       *http.Client
+	endpointOverride string
+}
+
+/*
+NewFCMServiceForTest constructs an FCMService with injected dependencies and an optional endpoint override for unit testing.
+*/
+func NewFCMServiceForTest(projectID string, tokenSource oauth2.TokenSource, httpClient *http.Client, endpointOverride string) *FCMService {
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
+	return &FCMService{
+		projectID:        projectID,
+		tokenSource:      tokenSource,
+		httpClient:       httpClient,
+		endpointOverride: endpointOverride,
+	}
 }
 
 type fcmMessage struct {
@@ -56,6 +72,7 @@ type fcmAndroidNotification struct {
 	DefaultVibrateTimings bool   `json:"default_vibrate_timings"`
 	NotificationPriority  string `json:"notification_priority"`
 	Visibility            string `json:"visibility,omitempty"`
+	ClickAction           string `json:"click_action,omitempty"`
 }
 
 /*
@@ -144,13 +161,17 @@ func (service *FCMService) SendPushNotification(ctx context.Context, deviceToken
 					DefaultVibrateTimings: true,
 					NotificationPriority:  "PRIORITY_MAX",
 					Visibility:            "PUBLIC",
+					ClickAction:           "FLUTTER_NOTIFICATION_CLICK",
 				},
 			},
 		},
 	}
 
 	payloadBytes, _ := json.Marshal(payload)
-	endpoint := fmt.Sprintf(fcmSendEndpointTemplate, service.projectID)
+	endpoint := strings.TrimSpace(service.endpointOverride)
+	if endpoint == "" {
+		endpoint = fmt.Sprintf(fcmSendEndpointTemplate, service.projectID)
+	}
 
 	request, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
 	if requestErr != nil {
