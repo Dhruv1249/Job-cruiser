@@ -2894,15 +2894,15 @@ func applyExperienceAndLocationCaps(result *BatchMatchResultItem, profile *UserP
 	jobMinimumYears := result.InferredRequiredYoE
 
 	if jobMinimumYears > 0 {
-		if jobMinimumYears > (candidateYears + 2) {
+		if jobMinimumYears > (candidateYears + 3) {
 			if result.MatchScore > 25 {
 				result.MatchScore = 25
 				result.MatchReasoning = fmt.Sprintf("[Experience Gap Cap] Job requires %d+ YoE, candidate has %d YoE. Tech fit scored %d%%. %s",
 					jobMinimumYears, candidateYears, result.MatchScore, result.MatchReasoning)
 			}
 		} else if jobMinimumYears > candidateYears {
-			if result.MatchScore > 45 {
-				result.MatchScore = 45
+			if result.MatchScore > 70 {
+				result.MatchScore = 70
 				result.MatchReasoning = fmt.Sprintf("[Stretch Role Cap] Job requires %d+ YoE, candidate has %d YoE. Tech fit scored %d%%. %s",
 					jobMinimumYears, candidateYears, result.MatchScore, result.MatchReasoning)
 			}

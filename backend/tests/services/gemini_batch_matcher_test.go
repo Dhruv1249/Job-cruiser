@@ -158,6 +158,65 @@ func TestGeminiBatchMatchServiceLocationMismatchScoreCap(t *testing.T) {
 	}
 }
 
+/*
+TestApplyExperienceAndLocationCapsMatchesPromptRules verifies Go caps align with the system prompt (> YoE+3 capped at 25, +1..+3 capped at 70).
+*/
+func TestApplyExperienceAndLocationCapsMatchesPromptRules(t *testing.T) {
+	service := services.NewGeminiBatchMatchService(nil, "test-key")
+	userProfile := services.UserProfileData{
+		UserID:          "11111111-1111-1111-1111-111111111111",
+		ExperienceYears: 0,
+	}
+
+	stretchOneYear := services.GeminiMatchResult{
+		JobID:               "00000000-0000-0000-0000-000000000011",
+		MatchScore:          78,
+		MatchReasoning:      "Strong backend overlap",
+		InferredRequiredYoE: 1,
+		IsMatched:           true,
+	}
+	service.ApplyExperienceAndLocationCapsForTest(&stretchOneYear, &userProfile)
+	if stretchOneYear.MatchScore != 70 {
+		t.Fatalf("expected 1 YoE stretch role capped at 70 (aligned with prompt 55-70 band), got %d", stretchOneYear.MatchScore)
+	}
+
+	stretchTwoYears := services.GeminiMatchResult{
+		JobID:               "00000000-0000-0000-0000-000000000012",
+		MatchScore:          62,
+		MatchReasoning:      "Good stack fit",
+		InferredRequiredYoE: 2,
+		IsMatched:           true,
+	}
+	service.ApplyExperienceAndLocationCapsForTest(&stretchTwoYears, &userProfile)
+	if stretchTwoYears.MatchScore != 62 {
+		t.Fatalf("expected 2 YoE stretch role at 62 to remain uncapped (<= 70), got %d", stretchTwoYears.MatchScore)
+	}
+
+	boundaryThreeYears := services.GeminiMatchResult{
+		JobID:               "00000000-0000-0000-0000-000000000013",
+		MatchScore:          68,
+		MatchReasoning:      "Solid overlap",
+		InferredRequiredYoE: 3,
+		IsMatched:           true,
+	}
+	service.ApplyExperienceAndLocationCapsForTest(&boundaryThreeYears, &userProfile)
+	if boundaryThreeYears.MatchScore != 68 {
+		t.Fatalf("expected exact YoE+3 boundary role (3 YoE) not to be hard-capped to 25, got %d", boundaryThreeYears.MatchScore)
+	}
+
+	deficitFourYears := services.GeminiMatchResult{
+		JobID:               "00000000-0000-0000-0000-000000000014",
+		MatchScore:          85,
+		MatchReasoning:      "Senior role",
+		InferredRequiredYoE: 4,
+		IsMatched:           true,
+	}
+	service.ApplyExperienceAndLocationCapsForTest(&deficitFourYears, &userProfile)
+	if deficitFourYears.MatchScore != 25 {
+		t.Fatalf("expected > YoE+3 role (4 YoE) to be hard-capped at 25, got %d", deficitFourYears.MatchScore)
+	}
+}
+
 func TestGeminiBatchMatchServicePerModelSixErrorsDisablesModel(t *testing.T) {
 	t.Setenv("GEMINI_BATCH_MODELS", "test-model-1,test-model-2")
 
