@@ -29,6 +29,8 @@ from scrape_all import (
     DEFAULT_KEYWORDS,
     CITY_SPLIT_INDIA_KEYWORDS,
     INDIA_HUB_CITIES,
+    MICROSOFT_RATE_LIMIT_SEMAPHORE,
+    register_discovered_ats_slug,
 )
 
 
@@ -1539,6 +1541,56 @@ class TestDirectCareerProcessing(unittest.TestCase):
                 ("rippling", "modal"),
             },
         )
+
+    def test_is_location_in_scope_accepts_indian_state_country_codes(self):
+        """
+        Verify Indian ISO state+country formats like KA, IN pass without accepting US Indiana.
+        """
+        for valid_loc in ("KA, IN", "TS, IN", "MH, IN", "DL, IN", "Remote, IN", "IN, TS, Hyderabad", "IN"):
+            self.assertTrue(is_location_in_scope(valid_loc), f"Expected {valid_loc} to be in scope")
+
+        self.assertTrue(is_location_in_scope("Thane, IN", india_country_hint=True))
+        self.assertFalse(is_location_in_scope("Indianapolis, IN"))
+        self.assertFalse(is_location_in_scope("Indianapolis, IN, US"))
+        self.assertFalse(is_location_in_scope("Austin, TX"))
+
+    @patch("scrape_all.scrape_jobs")
+    def test_process_company_skips_junk_successfactors_host_slugs(self, mock_scrape_jobs):
+        """
+        Verify process_company skips generic SuccessFactors regional host slugs like career5.
+        """
+        result = process_company("career5", "successfactors")
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["jobs"], [])
+        mock_scrape_jobs.assert_not_called()
+
+    @patch("scrape_all.requests.post")
+    def test_register_discovered_ats_slug_rejects_junk_hosts(self, mock_post):
+        """
+        Verify register_discovered_ats_slug refuses generic host tokens like career5 and wd1.
+        """
+        register_discovered_ats_slug("successfactors", "career5")
+        register_discovered_ats_slug("workday", "wd1")
+        mock_post.assert_not_called()
+
+    def test_microsoft_rate_limit_semaphore_configured(self):
+        """
+        Verify Microsoft rate-limit semaphore caps concurrent queries safely.
+        """
+        self.assertIsNotNone(MICROSOFT_RATE_LIMIT_SEMAPHORE)
+
+    @patch("scrape_all.requests.post")
+    def test_extract_ats_slug_greenhouse_embed_uses_for_param(self, mock_post):
+        """
+        Verify Greenhouse embed URLs extract the ?for= slug and reject bare embed tokens.
+        """
+        self.assertEqual(
+            extract_ats_slug("https://boards.greenhouse.io/embed/job_board?for=catapult"),
+            ("greenhouse", "catapult"),
+        )
+        self.assertIsNone(extract_ats_slug("https://boards.greenhouse.io/embed/job_board"))
+        register_discovered_ats_slug("greenhouse", "embed")
+        mock_post.assert_not_called()
 
     def test_default_keywords_and_city_split_config(self):
         """

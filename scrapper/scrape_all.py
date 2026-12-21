@@ -265,6 +265,8 @@ PROXY_REQUIRED_SITES = {
 }
 
 LINKEDIN_QUERY_LOCK = threading.Lock()
+WORKDAY_RATE_LIMIT_SEMAPHORE = threading.Semaphore(2)
+MICROSOFT_RATE_LIMIT_SEMAPHORE = threading.Semaphore(2)
 
 ATS_DETECTION_PATTERNS = [
     (re.compile(r"(?:boards|job-boards|boards\.eu)\.greenhouse\.io/([a-zA-Z0-9_\-\.]+)"), "greenhouse"),
@@ -335,13 +337,39 @@ def fetch_ats_slugs() -> dict[str, list[str]]:
     return {}
 
 
+def is_junk_ats_slug(platform_name: str, company_slug: str) -> bool:
+    """
+    Returns True when an ATS platform and slug pair represents a generic infrastructure host rather than a company.
+    """
+    normalized_platform = (platform_name or "").strip().lower()
+    normalized_slug = (company_slug or "").strip().lower()
+    if normalized_platform == "successfactors" and SUCCESSFACTORS_HOST_REGEX.match(normalized_slug):
+        return True
+    if normalized_platform == "workday" and normalized_slug in WORKDAY_JUNK_TENANTS:
+        return True
+    if normalized_platform == "icims" and (
+        normalized_slug in ICIMS_JUNK_SUBDOMAINS or normalized_slug.startswith("internal")
+    ):
+        return True
+    if normalized_platform == "greenhouse" and normalized_slug in ("embed", "jobs", "api"):
+        return True
+    if normalized_platform == "breezy" and normalized_slug in BREEZY_JUNK_SUBDOMAINS:
+        return True
+    return False
+
+
 def register_discovered_ats_slug(platform_name: str, company_slug: str) -> None:
     """
     Registers a newly discovered ATS company slug with the backend API, deduplicating within the current run.
     """
     normalized_platform = (platform_name or "").strip().lower()
     normalized_slug = (company_slug or "").strip().lower()
-    if not normalized_platform or not normalized_slug or not is_valid_ats_slug(normalized_slug):
+    if (
+        not normalized_platform
+        or not normalized_slug
+        or not is_valid_ats_slug(normalized_slug)
+        or is_junk_ats_slug(normalized_platform, normalized_slug)
+    ):
         return
     cache_key = (normalized_platform, normalized_slug)
     with KNOWN_ATS_LOCK:
@@ -418,13 +446,16 @@ def probe_single_career_page(company_name: str, company_domain: str = "") -> tup
                     if extracted:
                         return extracted[0], extracted[1], response.url
                     slug_candidate = url_match.group(1).lower().strip("/")
-                    if is_valid_ats_slug(slug_candidate):
+                    if is_valid_ats_slug(slug_candidate) and not is_junk_ats_slug(platform_name, slug_candidate):
                         return platform_name, slug_candidate, response.url
                 if response.status_code == 200:
+                    text_extracted = extract_ats_slugs_from_text(response.text)
+                    if text_extracted:
+                        return text_extracted[0][0], text_extracted[0][1], response.url
                     text_match = pattern.search(response.text)
                     if text_match:
                         slug_candidate = text_match.group(1).lower().strip("/")
-                        if is_valid_ats_slug(slug_candidate):
+                        if is_valid_ats_slug(slug_candidate) and not is_junk_ats_slug(platform_name, slug_candidate):
                             return platform_name, slug_candidate, response.url
         except Exception as probe_error:
             logger.debug(f"[ats-discovery] Probe failed for {candidate_url}: {type(probe_error).__name__}: {probe_error}")
@@ -433,7 +464,7 @@ def probe_single_career_page(company_name: str, company_domain: str = "") -> tup
 
 
 
-def probe_unmapped_companies(concurrency: int = 20, max_probes_per_run: int = 500) -> int:
+def probe_unmapped_companies(concurrency: int = 20, max_probes_per_run: int = 10000) -> int:
     """
     Probes a batch of unmapped companies from the backend and registers newly found ATS integrations.
     """
@@ -442,9 +473,9 @@ def probe_unmapped_companies(concurrency: int = 20, max_probes_per_run: int = 50
     }
     try:
         api_response = requests.get(
-            f"{BACKEND_API_URL}/scraper/companies",
+            f"{BACKEND_API_URL}/scraper/companies?limit={max_probes_per_run}",
             headers=request_headers,
-            timeout=15,
+            timeout=30,
         )
         if api_response.status_code != 200:
             return 0
@@ -575,11 +606,18 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
     normalized_url = job_url.lower()
 
     if "boards.greenhouse.io/" in normalized_url or "boards-api.greenhouse.io/" in normalized_url:
+        for_match = re.search(r"[?&]for=([a-zA-Z0-9_\-]+)", job_url)
         url_components = [component for component in job_url.split("/") if component]
         for index, component in enumerate(url_components):
             if "greenhouse.io" in component and index + 1 < len(url_components):
                 slug = url_components[index + 1].split("?")[0].split("#")[0].strip().lower()
-                if is_valid_ats_slug(slug):
+                if slug == "embed":
+                    if for_match:
+                        for_slug = for_match.group(1).strip().lower()
+                        if is_valid_ats_slug(for_slug) and not is_junk_ats_slug("greenhouse", for_slug):
+                            return "greenhouse", for_slug
+                    break
+                if is_valid_ats_slug(slug) and not is_junk_ats_slug("greenhouse", slug):
                     return "greenhouse", slug
 
     if "jobs.lever.co/" in normalized_url:
@@ -753,11 +791,23 @@ VISA_SPONSORSHIP_INDICATORS = [
     "work permit sponsorship",
 ]
 
+INDIAN_STATE_CODES = frozenset({
+    "ap", "ar", "as", "br", "cg", "ch", "dd", "dl", "dn", "ga", "gj", "hp", "hr",
+    "jh", "jk", "ka", "kl", "la", "ld", "mh", "ml", "mn", "mp", "mz", "nl", "od",
+    "or", "pb", "py", "rj", "sk", "tg", "tn", "tr", "ts", "uk", "up", "ut", "wb",
+})
+
+INDIA_WORD_REGEX = re.compile(r"\bindia\b")
+INDIA_PREFIX_REGEX = re.compile(r"^(?:in|ind)(?:\s*$|\s*,)")
+INDIA_COUNTRY_SUFFIX_REGEX = re.compile(r"(?:^|,\s*)ind\s*$")
+INDIA_STATE_COUNTRY_REGEX = re.compile(r"^(?:[^,]+,\s*)?([a-z]{2}),\s*in\s*$")
+
 
 def is_location_in_scope(
     location_string: str,
     is_remote_position: bool = False,
     description: str = "",
+    india_country_hint: bool = False,
 ) -> bool:
     """
     Evaluates whether a job position is in scope for Indian candidates, global remote seekers,
@@ -769,14 +819,27 @@ def is_location_in_scope(
     if is_remote_position:
         return True
 
-    normalized_location = location_string.lower()
+    normalized_location = location_string.strip().lower()
 
     if any(restriction in normalized_location for restriction in EXPLICIT_NON_INDIA_RESTRICTIONS):
         return False
 
     for indian_region in INDIAN_LOCATIONS:
-        if indian_region in normalized_location:
+        if indian_region == "india":
+            if INDIA_WORD_REGEX.search(normalized_location):
+                return True
+        elif indian_region in normalized_location:
             return True
+
+    if INDIA_PREFIX_REGEX.match(normalized_location) or INDIA_COUNTRY_SUFFIX_REGEX.search(normalized_location):
+        return True
+
+    state_country_match = INDIA_STATE_COUNTRY_REGEX.match(normalized_location)
+    if state_country_match and state_country_match.group(1) in INDIAN_STATE_CODES:
+        return True
+
+    if india_country_hint and normalized_location.endswith(", in") and "indiana" not in normalized_location:
+        return True
 
     if any(indicator in normalized_location for indicator in REMOTE_INDICATORS):
         return True
@@ -893,8 +956,8 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
     """
     Scrapes job listings for a designated company slug on a specific ATS platform.
     """
-    if platform_name.lower() in SKIPPED_ATS_PLATFORMS:
-        logger.debug(f"[{platform_name}:{company_slug}] Skipping blocked or unimplemented ATS platform")
+    if platform_name.lower() in SKIPPED_ATS_PLATFORMS or is_junk_ats_slug(platform_name, company_slug):
+        logger.debug(f"[{platform_name}:{company_slug}] Skipping blocked, junk, or unimplemented ATS platform")
         return {
             "company": company_slug,
             "platform": platform_name,
@@ -908,6 +971,16 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
     execution_status = "failed"
     
     def do_scrape():
+        if platform_name.lower() == Site.WORKDAY.value:
+            with WORKDAY_RATE_LIMIT_SEMAPHORE:
+                result = scrape_jobs(
+                    site_name=[platform_name],
+                    search_term=company_slug,
+                    results_wanted=100,
+                    verbose=2 if IS_VERBOSE else 1,
+                )
+                time.sleep(0.4)
+                return result
         return scrape_jobs(
             site_name=[platform_name],
             search_term=company_slug,
@@ -1748,7 +1821,7 @@ def run_orchestration(target_platform: str | None = None) -> dict:
     try:
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as primary_executor:
             if target_platform is None:
-                discovery_future = primary_executor.submit(probe_unmapped_companies, MAX_WORKERS, 500)
+                discovery_future = primary_executor.submit(probe_unmapped_companies, MAX_WORKERS, 10000)
             else:
                 discovery_future = None
 
@@ -1792,7 +1865,8 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                             scraping_arguments["location"] = target_location
                         if is_remote_search:
                             scraping_arguments["is_remote"] = True
-                        if target_site == Site.INDEED and target_location == "India":
+                        is_india_target = target_location == "India" or target_location in INDIA_HUB_CITIES
+                        if target_site == Site.INDEED and is_india_target:
                             scraping_arguments["country_indeed"] = "india"
                         if target_site == Site.LINKEDIN:
                             scraping_arguments["linkedin_fetch_description"] = False
@@ -1800,6 +1874,11 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                                 future_result = sub_executor.submit(scrape_jobs, **scraping_arguments)
                                 scraped_dataframe = future_result.result(timeout=REQUEST_TIMEOUT)
                                 time.sleep(2.0)
+                        elif target_site == Site.MICROSOFT:
+                            with MICROSOFT_RATE_LIMIT_SEMAPHORE:
+                                future_result = sub_executor.submit(scrape_jobs, **scraping_arguments)
+                                scraped_dataframe = future_result.result(timeout=REQUEST_TIMEOUT)
+                                time.sleep(0.5)
                         else:
                             future_result = sub_executor.submit(scrape_jobs, **scraping_arguments)
                             scraped_dataframe = future_result.result(timeout=REQUEST_TIMEOUT)
@@ -1824,6 +1903,7 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                     record_source_telemetry(telemetry_key, 0, elapsed_time, caught_error)
                     return
 
+                is_india_target = target_location == "India" or target_location in INDIA_HUB_CITIES
                 parsed_posts = []
                 for job_row in scraped_dataframe.itertuples():
                     site_source = getattr(job_row, "site", target_site.value)
@@ -1834,10 +1914,11 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                         or "remote" in normalized_post["location"].lower()
                     )
                     if is_location_in_scope(
-                    normalized_post["location"],
-                    is_remote_flag,
-                    normalized_post.get("raw_description", ""),
-                ):
+                        normalized_post["location"],
+                        is_remote_flag,
+                        normalized_post.get("raw_description", ""),
+                        india_country_hint=(target_site == Site.INDEED and is_india_target),
+                    ):
                         parsed_posts.append(normalized_post)
 
                 logger.info(f"[{telemetry_key}] Got {len(scraped_dataframe)} raw → {len(parsed_posts)} in-scope in {elapsed_time:.1f}s")
@@ -2011,6 +2092,21 @@ if __name__ == "__main__":
     if "--enrich-only" in sys.argv:
         logger.info("[orchestrator] Running LinkedIn description enrichment backfill...")
         enrich_linkedin_descriptions(cooldown_seconds=0, batch_size=50, max_jobs=None, since_minutes=2880, max_workers=None)
+        sys.exit(0)
+
+    if "--probe-all" in sys.argv:
+        logger.info("[ats-discovery] Running standalone full-catalog unmapped company probe sweep...")
+        total_discovered = 0
+        batch_size = 2000
+        sweep_batches = 52
+        for batch_index in range(sweep_batches):
+            found_in_batch = probe_unmapped_companies(40, batch_size)
+            total_discovered += found_in_batch
+            logger.info(
+                f"[ats-discovery] Sweep batch {batch_index + 1}/{sweep_batches}: "
+                f"discovered {found_in_batch} (cumulative {total_discovered})"
+            )
+        logger.info(f"[ats-discovery] Full probe sweep complete. Total discovered: {total_discovered}")
         sys.exit(0)
 
     selected_platform = None

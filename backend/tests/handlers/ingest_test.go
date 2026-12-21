@@ -492,3 +492,15 @@ func TestBuildStaleRunCancelQueryUsesSevenHourTimeout(t *testing.T) {
 	}
 }
 
+func TestParseCompanyProbeLimitAllowsUpToTenThousand(t *testing.T) {
+	if got := handlers.ParseCompanyProbeLimit("10000"); got != 10000 {
+		t.Errorf("expected 10000, got %d", got)
+	}
+	if got := handlers.ParseCompanyProbeLimit("10001"); got != 500 {
+		t.Errorf("expected fallback 500 for >10000, got %d", got)
+	}
+	if got := handlers.ParseCompanyProbeLimit(""); got != 500 {
+		t.Errorf("expected fallback 500 for empty, got %d", got)
+	}
+}
+

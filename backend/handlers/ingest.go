@@ -933,13 +933,25 @@ func BuildUnmappedCompanyProbeQuery() string {
 	`
 }
 
+const (
+	defaultCompanyProbeLimit = 500
+	maxCompanyProbeLimit     = 10000
+)
+
+/*
+ParseCompanyProbeLimit parses the requested unmapped company probe batch size, enforcing bounds up to 10000.
+*/
+func ParseCompanyProbeLimit(rawLimit string) int {
+	parsedLimit, conversionError := strconv.Atoi(strings.TrimSpace(rawLimit))
+	if conversionError != nil || parsedLimit <= 0 || parsedLimit > maxCompanyProbeLimit {
+		return defaultCompanyProbeLimit
+	}
+	return parsedLimit
+}
+
 // GetAllCompanyNames retrieves and claims the next rotation batch of unmapped companies for career page probing.
 func (handler *IngestHandler) GetAllCompanyNames(contextInstance *gin.Context) {
-	limitString := contextInstance.DefaultQuery("limit", "500")
-	queryLimit := 500
-	if parsedLimit, conversionError := strconv.Atoi(limitString); conversionError == nil && parsedLimit > 0 && parsedLimit <= 2000 {
-		queryLimit = parsedLimit
-	}
+	queryLimit := ParseCompanyProbeLimit(contextInstance.DefaultQuery("limit", "500"))
 
 	queryStatement := BuildUnmappedCompanyProbeQuery()
 	rows, queryError := handler.DB.Query(contextInstance.Request.Context(), queryStatement, queryLimit)
