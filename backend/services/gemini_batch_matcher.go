@@ -63,18 +63,18 @@ var GeminiBatchJobMatchSchemaJSON = `{
         "propertyOrdering": [
           "job_id",
           "user_id",
-          "match_score",
-          "match_reasoning",
-          "inferred_required_yoe",
           "standardized_location",
           "work_model",
-          "is_matched",
-          "notification_criteria_met",
+          "inferred_required_yoe",
           "salary_min",
           "salary_max",
           "salary_currency",
           "salary_period",
-          "employment_type"
+          "employment_type",
+          "match_reasoning",
+          "match_score",
+          "is_matched",
+          "notification_criteria_met"
         ]
       }
     }
@@ -82,6 +82,20 @@ var GeminiBatchJobMatchSchemaJSON = `{
   "required": ["results"],
   "propertyOrdering": ["results"]
 }`
+
+// GeminiBatchConfig holds environment-driven runtime settings for the Gemini batch matcher.
+type GeminiBatchConfig struct {
+	Models               []string
+	TokenBudget          int
+	ModelTokenBudgets    map[string]int
+	MaxJobsPerBatch      int
+	MaxDescLength        int
+	RateLimitSeconds     int
+	HTTPTimeoutSeconds   int
+	MaxConsecutiveErrors int
+	Temperature          float64
+	ThinkingLevel        genai.ThinkingLevel
+}
 
 // GeminiBatchMatchService manages batch AI job evaluations sequentially across alternating Gemini models.
 type GeminiBatchMatchService struct {
@@ -105,14 +119,37 @@ type GeminiBatchMatchService struct {
 	disabledModels               map[string]bool
 	runDisabledModels            map[string]bool
 	ModelTokenBudgets            map[string]int
+	MaxJobsPerBatch              int
+	MaxDescLength                int
+	MaxConsecutiveErrors         int
+	Temperature                  float32
 	ThinkingLevel                genai.ThinkingLevel
 	FCMService                   *FCMService
 }
 
 const (
-	maxConsecutiveModelErrors = 6
-	defaultGlobalTokenBudget  = 100000
+	maxConsecutiveModelErrors    = 6
+	defaultGlobalTokenBudget     = 100000
+	defaultGeminiMaxJobsPerBatch = 60
+	defaultGeminiHTTPTimeoutSecs = 900
+	defaultGeminiTemperature     = 0.0
 )
+
+// LoadGeminiBatchConfigFromEnv loads all Gemini batch matcher knobs from environment variables with safe defaults.
+func LoadGeminiBatchConfigFromEnv() GeminiBatchConfig {
+	return GeminiBatchConfig{
+		Models:               parseConfiguredGeminiModels(),
+		TokenBudget:          parseEnvPositiveInt("GEMINI_BATCH_TOKEN_BUDGET", defaultGlobalTokenBudget),
+		ModelTokenBudgets:    parseConfiguredModelTokenBudgets(),
+		MaxJobsPerBatch:      parseConfiguredGeminiMaxJobsPerBatch(),
+		MaxDescLength:        parseEnvPositiveInt("GEMINI_MAX_DESC_LENGTH", maxJobDescriptionLength),
+		RateLimitSeconds:     parseEnvNonNegativeInt("GEMINI_BATCH_RATE_LIMIT_SECONDS", 0),
+		HTTPTimeoutSeconds:   parseEnvPositiveInt("GEMINI_HTTP_TIMEOUT_SECONDS", defaultGeminiHTTPTimeoutSecs),
+		MaxConsecutiveErrors: parseEnvPositiveInt("GEMINI_BATCH_MAX_CONSECUTIVE_ERRORS", maxConsecutiveModelErrors),
+		Temperature:          parseEnvNonNegativeFloat("GEMINI_BATCH_TEMPERATURE", defaultGeminiTemperature),
+		ThinkingLevel:        parseConfiguredGeminiThinkingLevel(),
+	}
+}
 
 // GetTargetTokenBudgetForModel returns the per-model token budget based on GEMINI_MODEL_TOKEN_BUDGETS or global fallback.
 func (s *GeminiBatchMatchService) GetTargetTokenBudgetForModel(modelName string) int {
@@ -156,25 +193,43 @@ func NewGeminiBatchMatchService(databasePool *pgxpool.Pool, apiKey string) *Gemi
 		apiKey = strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
 	}
 
-	configuredModels := parseConfiguredGeminiModels()
+	cfg := LoadGeminiBatchConfigFromEnv()
 	tokenBudget := parseConfiguredTokenBudget()
+	if tokenBudget <= 0 {
+		tokenBudget = 0
+	}
 	rateLimitDuration := parseConfiguredRateLimitDuration()
-	modelBudgets := parseConfiguredModelTokenBudgets()
-	thinkingLevel := parseConfiguredGeminiThinkingLevel()
+
+	log.Printf("[GeminiBatchMatchService] Initialized (Models: %v, Budget: %d, MaxJobs: %d, RateLimit: %v, Thinking: %s, Timeout: %ds)",
+		cfg.Models, cfg.TokenBudget, cfg.MaxJobsPerBatch, rateLimitDuration, cfg.ThinkingLevel, cfg.HTTPTimeoutSeconds)
 
 	return &GeminiBatchMatchService{
-		DB:                databasePool,
-		APIKey:            apiKey,
-		HTTPClient:        &http.Client{Timeout: 15 * time.Minute},
-		Models:            configuredModels,
-		TargetTokenBudget: tokenBudget,
-		RateLimitInterval: rateLimitDuration,
-		modelRunErrors:    make(map[string]int),
-		disabledModels:    make(map[string]bool),
-		runDisabledModels: make(map[string]bool),
-		ModelTokenBudgets: modelBudgets,
-		ThinkingLevel:     thinkingLevel,
+		DB:                   databasePool,
+		APIKey:               apiKey,
+		HTTPClient:           &http.Client{Timeout: time.Duration(cfg.HTTPTimeoutSeconds) * time.Second},
+		Models:               cfg.Models,
+		TargetTokenBudget:    tokenBudget,
+		RateLimitInterval:    rateLimitDuration,
+		modelRunErrors:       make(map[string]int),
+		disabledModels:       make(map[string]bool),
+		runDisabledModels:    make(map[string]bool),
+		ModelTokenBudgets:    cfg.ModelTokenBudgets,
+		MaxJobsPerBatch:      cfg.MaxJobsPerBatch,
+		MaxDescLength:        cfg.MaxDescLength,
+		MaxConsecutiveErrors: cfg.MaxConsecutiveErrors,
+		Temperature:          float32(cfg.Temperature),
+		ThinkingLevel:        cfg.ThinkingLevel,
 	}
+}
+
+func parseConfiguredGeminiMaxJobsPerBatch() int {
+	rawMaxJobs := strings.TrimSpace(os.Getenv("GEMINI_MAX_JOBS_PER_BATCH"))
+	if rawMaxJobs != "" {
+		if parsedMaxJobs, err := strconv.Atoi(rawMaxJobs); err == nil && parsedMaxJobs > 0 {
+			return parsedMaxJobs
+		}
+	}
+	return defaultGeminiMaxJobsPerBatch
 }
 
 func parseConfiguredGeminiThinkingLevel() genai.ThinkingLevel {
@@ -364,7 +419,7 @@ func (s *GeminiBatchMatchService) EvaluatePendingForAllUsers(ctx context.Context
 		}
 
 		modelBudget := s.GetTargetTokenBudgetForModel(selectedModel)
-		singleBatch, remainingJobs := extractSingleJobBatch(pendingJobs, modelBudget)
+		singleBatch, remainingJobs := extractSingleJobBatchWithLimit(pendingJobs, modelBudget, s.effectiveMaxJobsPerBatch())
 		pendingJobs = remainingJobs
 		batchIteration++
 
@@ -446,7 +501,7 @@ func (s *GeminiBatchMatchService) EvaluateForSingleUser(ctx context.Context, tar
 		}
 
 		modelBudget := s.GetTargetTokenBudgetForModel(selectedModel)
-		singleBatch, remainingJobs := extractSingleJobBatch(unmatchedJobs, modelBudget)
+		singleBatch, remainingJobs := extractSingleJobBatchWithLimit(unmatchedJobs, modelBudget, s.effectiveMaxJobsPerBatch())
 		unmatchedJobs = remainingJobs
 		batchIteration++
 
@@ -467,25 +522,44 @@ func (s *GeminiBatchMatchService) EvaluateForSingleUser(ctx context.Context, tar
 	}
 }
 
+func (s *GeminiBatchMatchService) effectiveMaxJobsPerBatch() int {
+	if s != nil && s.MaxJobsPerBatch > 0 {
+		return s.MaxJobsPerBatch
+	}
+	return parseConfiguredGeminiMaxJobsPerBatch()
+}
+
 func extractSingleJobBatch(jobs []JobSnippetData, targetTokenBudget int) ([]JobSnippetData, []JobSnippetData) {
+	return extractSingleJobBatchWithLimit(jobs, targetTokenBudget, defaultGeminiMaxJobsPerBatch)
+}
+
+func extractSingleJobBatchWithLimit(jobs []JobSnippetData, targetTokenBudget int, maxBatchJobs int) ([]JobSnippetData, []JobSnippetData) {
 	if len(jobs) == 0 {
 		return nil, nil
 	}
 	if targetTokenBudget <= 0 {
 		targetTokenBudget = defaultGlobalTokenBudget
 	}
+	if maxBatchJobs <= 0 {
+		maxBatchJobs = defaultGeminiMaxJobsPerBatch
+	}
 
 	var batch []JobSnippetData
 	currentTokens := 0
 	cutIndex := 0
 
+	maxDescLen := maxJobDescriptionLength
+	if envDescLen := parseEnvPositiveInt("GEMINI_MAX_DESC_LENGTH", 0); envDescLen > 0 {
+		maxDescLen = envDescLen
+	}
+
 	for index, job := range jobs {
 		snippetText := fmt.Sprintf("ID: %s\nTitle: %s\nCompany: %s\nLocation: %s\nDescription: %s\n",
-			job.JobID, job.Title, job.Company, job.Location, truncateTextString(job.Description, maxJobDescriptionLength))
+			job.JobID, job.Title, job.Company, job.Location, truncateTextString(job.Description, maxDescLen))
 
 		itemTokens := calculateExactSubwordTokens(snippetText)
 		tokenBudgetExceeded := len(batch) > 0 && currentTokens+itemTokens > targetTokenBudget
-		jobCountExceeded := len(batch) >= maxJobsPerBatch
+		jobCountExceeded := len(batch) >= maxBatchJobs
 
 		if tokenBudgetExceeded || jobCountExceeded {
 			cutIndex = index
@@ -610,16 +684,21 @@ func (s *GeminiBatchMatchService) recordModelFailure(ctx context.Context, modelN
 		return
 	}
 
+	errorLimit := s.MaxConsecutiveErrors
+	if errorLimit <= 0 {
+		errorLimit = maxConsecutiveModelErrors
+	}
+
 	s.modelRunErrors[modelName]++
 	consecutiveErrors := s.modelRunErrors[modelName]
 
 	log.Printf("[GeminiBatchMatchService] Model '%s' error count for current run: %d/%d (Reason: %s)",
-		modelName, consecutiveErrors, maxConsecutiveModelErrors, failureReason)
+		modelName, consecutiveErrors, errorLimit, failureReason)
 
-	if consecutiveErrors >= maxConsecutiveModelErrors && !s.runDisabledModels[modelName] {
+	if consecutiveErrors >= errorLimit && !s.runDisabledModels[modelName] {
 		s.runDisabledModels[modelName] = true
 		log.Printf("[GeminiBatchMatchService] Model '%s' reached %d errors in current run. Disabled for this turn.",
-			modelName, maxConsecutiveModelErrors)
+			modelName, errorLimit)
 
 		allDisabledInRun := true
 		for _, model := range s.Models {
@@ -935,7 +1014,7 @@ func (s *GeminiBatchMatchService) generateBatchContentWithSystem(ctx context.Con
 		},
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   &responseSchema,
-		Temperature:      genai.Ptr[float32](0.0),
+		Temperature:      genai.Ptr[float32](s.Temperature),
 	}
 
 	if strings.TrimSpace(systemInstruction) != "" {
@@ -1005,6 +1084,11 @@ func (s *GeminiBatchMatchService) ParseAndValidateBatchJSONForTest(rawJSON strin
 		return GeminiBatchResponse{}, false
 	}
 	return batchResult, true
+}
+
+// ExtractSingleJobBatchForTest exposes single-batch extraction with the configured max job cap for unit tests.
+func (s *GeminiBatchMatchService) ExtractSingleJobBatchForTest(jobs []JobSnippetData, targetTokenBudget int) ([]JobSnippetData, []JobSnippetData) {
+	return extractSingleJobBatchWithLimit(jobs, targetTokenBudget, s.effectiveMaxJobsPerBatch())
 }
 
 // ApplyExperienceAndLocationCapsForTest exposes applyExperienceAndLocationCaps for unit test verification.

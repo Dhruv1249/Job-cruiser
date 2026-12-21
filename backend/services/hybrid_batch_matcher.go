@@ -5,9 +5,25 @@ import (
 	"context"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const defaultHybridMatcherTickerSeconds = 600
+
+/*
+ResolveHybridTickerDuration resolves the hybrid matcher polling interval from HYBRID_MATCHER_TICKER_SECONDS with a 10-minute default.
+*/
+func ResolveHybridTickerDuration() time.Duration {
+	rawSeconds := strings.TrimSpace(os.Getenv("HYBRID_MATCHER_TICKER_SECONDS"))
+	if rawSeconds != "" {
+		if parsed, err := strconv.Atoi(rawSeconds); err == nil && parsed > 0 {
+			return time.Duration(parsed) * time.Second
+		}
+	}
+	return time.Duration(defaultHybridMatcherTickerSeconds) * time.Second
+}
 
 // BatchMatchEvaluator defines the common contract for AI job matching engines.
 type BatchMatchEvaluator interface {
@@ -168,9 +184,9 @@ func (s *HybridBatchMatchService) EvaluateForSingleUser(ctx context.Context, tar
 	}
 }
 
-// StartBackgroundScheduler starts a 10-minute periodic background scheduler evaluating pending matches through the hybrid pipeline.
+// StartBackgroundScheduler starts a periodic background scheduler evaluating pending matches through the hybrid pipeline.
 func (s *HybridBatchMatchService) StartBackgroundScheduler(ctx context.Context) {
-	tickerDuration := 10 * time.Minute
+	tickerDuration := ResolveHybridTickerDuration()
 	ticker := time.NewTicker(tickerDuration)
 	log.Printf("[HybridMatcher] Started %v background ticker scheduler.", tickerDuration)
 

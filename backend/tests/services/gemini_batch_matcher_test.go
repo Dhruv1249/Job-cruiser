@@ -4,6 +4,7 @@ package services_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -453,6 +454,23 @@ func TestGeminiBatchMatchSchemaJSONIncludesNotificationCriteriaAndSalaryFields(t
 	if !requiredMap["notification_criteria_met"] {
 		t.Fatalf("expected notification_criteria_met to be in items required list")
 	}
+
+	orderingRaw, ok := items["propertyOrdering"].([]interface{})
+	if !ok {
+		t.Fatalf("expected propertyOrdering in items schema")
+	}
+	orderIdx := make(map[string]int, len(orderingRaw))
+	for idx, entry := range orderingRaw {
+		if key, isStr := entry.(string); isStr {
+			orderIdx[key] = idx
+		}
+	}
+	if orderIdx["match_reasoning"] >= orderIdx["match_score"] {
+		t.Fatalf("expected match_reasoning before match_score in propertyOrdering, got %v", orderingRaw)
+	}
+	if orderIdx["salary_max"] >= orderIdx["match_score"] {
+		t.Fatalf("expected salary fields before match_score in propertyOrdering, got %v", orderingRaw)
+	}
 }
 
 func TestGeminiBatchMatchParsingNotificationCriteriaAndSalary(t *testing.T) {
@@ -746,5 +764,68 @@ func TestBatchMatchSystemInstructionEnforcesCustomPromptPrecedence(t *testing.T)
 	}
 	if !strings.Contains(instruction, "Target Employment Types") {
 		t.Fatalf("expected Rule 8 to require enforcing Target Employment Types")
+	}
+}
+
+/*
+TestGeminiBatchMatchServiceCapsBatchAtSixtyJobs verifies Gemini extraction caps batches at 60 jobs by default and respects env overrides.
+*/
+func TestGeminiBatchMatchServiceCapsBatchAtSixtyJobs(t *testing.T) {
+	t.Setenv("GEMINI_MAX_JOBS_PER_BATCH", "")
+	service := services.NewGeminiBatchMatchService(nil, "test-key")
+	if service.MaxJobsPerBatch != 60 {
+		t.Fatalf("expected default Gemini MaxJobsPerBatch 60, got %d", service.MaxJobsPerBatch)
+	}
+
+	manyShortJobs := make([]services.JobSnippetData, 95)
+	for i := range manyShortJobs {
+		manyShortJobs[i] = services.JobSnippetData{
+			JobID:       fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1),
+			Title:       "Backend Engineer",
+			Company:     "Acme",
+			Location:    "Bengaluru, India",
+			Description: "Short backend description.",
+		}
+	}
+
+	batch, remaining := service.ExtractSingleJobBatchForTest(manyShortJobs, 150000)
+	if len(batch) != 60 {
+		t.Fatalf("expected first Gemini batch to cap at 60 jobs despite 150k token budget, got %d", len(batch))
+	}
+	if len(remaining) != 35 {
+		t.Fatalf("expected 35 remaining jobs after 60-job cap, got %d", len(remaining))
+	}
+
+	t.Setenv("GEMINI_MAX_JOBS_PER_BATCH", "40")
+	cappedService := services.NewGeminiBatchMatchService(nil, "test-key")
+	cappedBatch, cappedRemaining := cappedService.ExtractSingleJobBatchForTest(manyShortJobs, 150000)
+	if len(cappedBatch) != 40 || len(cappedRemaining) != 55 {
+		t.Fatalf("expected GEMINI_MAX_JOBS_PER_BATCH=40 split (40/55), got (%d/%d)", len(cappedBatch), len(cappedRemaining))
+	}
+}
+
+/*
+TestLoadGeminiBatchConfigFromEnv verifies all Gemini batch matcher knobs can be controlled via environment variables.
+*/
+func TestLoadGeminiBatchConfigFromEnv(t *testing.T) {
+	t.Setenv("GEMINI_BATCH_MODELS", "gemini-3.5-flash-lite")
+	t.Setenv("GEMINI_BATCH_TOKEN_BUDGET", "90000")
+	t.Setenv("GEMINI_MAX_JOBS_PER_BATCH", "45")
+	t.Setenv("GEMINI_MAX_DESC_LENGTH", "7500")
+	t.Setenv("GEMINI_BATCH_RATE_LIMIT_SECONDS", "60")
+	t.Setenv("GEMINI_HTTP_TIMEOUT_SECONDS", "1200")
+	t.Setenv("GEMINI_BATCH_MAX_CONSECUTIVE_ERRORS", "4")
+	t.Setenv("GEMINI_BATCH_TEMPERATURE", "0.15")
+	t.Setenv("GEMINI_BATCH_THINKING_LEVEL", "high")
+
+	cfg := services.LoadGeminiBatchConfigFromEnv()
+	if cfg.TokenBudget != 90000 || cfg.MaxJobsPerBatch != 45 || cfg.MaxDescLength != 7500 {
+		t.Fatalf("unexpected token/batch config: %+v", cfg)
+	}
+	if cfg.RateLimitSeconds != 60 || cfg.HTTPTimeoutSeconds != 1200 || cfg.MaxConsecutiveErrors != 4 {
+		t.Fatalf("unexpected rate/timeout/error config: %+v", cfg)
+	}
+	if cfg.Temperature != 0.15 || cfg.ThinkingLevel != "HIGH" {
+		t.Fatalf("unexpected sampling/thinking config: %+v", cfg)
 	}
 }

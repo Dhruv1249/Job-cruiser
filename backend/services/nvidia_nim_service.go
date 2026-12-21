@@ -32,35 +32,51 @@ const (
 	matchScoreMinThreshold          = 30
 	maxTargetTokensPerPrompt        = 100000
 	minJobBatchTokenBudget          = 1000
-	maxJobsPerBatch                 = 300
+	maxJobsPerBatch                 = 100
 	tokenBucketRatePerMinute        = 30
 	retryBackoffBaseSeconds         = 120
 	retryBackoffMaxSeconds          = 300
 	retryBackoffJitterFraction      = 0.55
 	maxOutputTokensPerBatch         = 90000
 	httpTimeoutDuration             = 10 * time.Minute
-	defaultProbeTimeoutDuration     = 15 * time.Second
+	defaultProbeTimeoutDuration     = 60 * time.Second
 	probeRetryDelaySeconds          = 10
 	maxProbeAttempts                = 2
+	defaultStreamIdleTimeoutSeconds = 300
+	defaultMaxRetryAttempts         = 3
+	defaultNvidiaTemperature        = 1.0
+	defaultNvidiaTopP               = 0.95
 	defaultNvidiaThinkingMode       = "disabled"
+	defaultMaxYoEDeficitAllowed     = 3
+	defaultExperienceGapScoreCap    = 25
+	defaultStretchRoleScoreCap      = 70
 )
 
 /*
 NvidiaNimConfig holds runtime-configurable settings for NVIDIA NIM API requests and batching, sourced from environment variables.
 */
 type NvidiaNimConfig struct {
-	Endpoint              string
-	ModelName             string
-	BatchTokenBudget      int
-	MaxOutputTokens       int
-	MaxJobsPerBatch       int
-	WorkerConcurrency     int
-	RateLimitRPM          int
-	MaxDescLength         int
-	TickerIntervalSeconds int
-	MatchMinThreshold     int
-	HTTPTimeoutSeconds    int
-	ThinkingMode          string
+	Endpoint                 string
+	ModelName                string
+	BatchTokenBudget         int
+	MaxOutputTokens          int
+	MaxJobsPerBatch          int
+	WorkerConcurrency        int
+	RateLimitRPM             int
+	MaxDescLength            int
+	TickerIntervalSeconds    int
+	MatchMinThreshold        int
+	HTTPTimeoutSeconds       int
+	ProbeTimeoutSeconds      int
+	ProbeMaxAttempts         int
+	ProbeRetryDelaySeconds   int
+	StreamIdleTimeoutSeconds int
+	MaxRetries               int
+	RetryBackoffBaseSeconds  int
+	RetryBackoffMaxSeconds   int
+	Temperature              float64
+	TopP                     float64
+	ThinkingMode             string
 }
 
 func parseEnvPositiveInt(envKey string, fallback int) int {
@@ -70,6 +86,30 @@ func parseEnvPositiveInt(envKey string, fallback int) int {
 	}
 	parsed, err := strconv.Atoi(rawValue)
 	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
+}
+
+func parseEnvNonNegativeInt(envKey string, fallback int) int {
+	rawValue := strings.TrimSpace(os.Getenv(envKey))
+	if rawValue == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(rawValue)
+	if err != nil || parsed < 0 {
+		return fallback
+	}
+	return parsed
+}
+
+func parseEnvNonNegativeFloat(envKey string, fallback float64) float64 {
+	rawValue := strings.TrimSpace(os.Getenv(envKey))
+	if rawValue == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseFloat(rawValue, 64)
+	if err != nil || parsed < 0 {
 		return fallback
 	}
 	return parsed
@@ -92,18 +132,27 @@ func LoadNvidiaNimConfigFromEnv() NvidiaNimConfig {
 		thinkingMode = defaultNvidiaThinkingMode
 	}
 	return NvidiaNimConfig{
-		Endpoint:              endpoint,
-		ModelName:             modelName,
-		BatchTokenBudget:      parseEnvPositiveInt("NVIDIA_BATCH_TOKEN_BUDGET", maxTargetTokensPerPrompt),
-		MaxOutputTokens:       parseEnvPositiveInt("NVIDIA_MAX_OUTPUT_TOKENS", maxOutputTokensPerBatch),
-		MaxJobsPerBatch:       parseEnvPositiveInt("NVIDIA_MAX_JOBS_PER_BATCH", maxJobsPerBatch),
-		WorkerConcurrency:     parseEnvPositiveInt("NVIDIA_WORKER_CONCURRENCY", backgroundWorkerBatchSize),
-		RateLimitRPM:          parseEnvPositiveInt("NVIDIA_RATE_LIMIT_RPM", tokenBucketRatePerMinute),
-		MaxDescLength:         parseEnvPositiveInt("NVIDIA_MAX_DESC_LENGTH", maxJobDescriptionLength),
-		TickerIntervalSeconds: parseEnvPositiveInt("NVIDIA_TICKER_INTERVAL_SECONDS", backgroundTickerIntervalSeconds),
-		MatchMinThreshold:     parseEnvPositiveInt("NVIDIA_MATCH_MIN_THRESHOLD", matchScoreMinThreshold),
-		HTTPTimeoutSeconds:    parseEnvPositiveInt("NVIDIA_HTTP_TIMEOUT_SECONDS", int(httpTimeoutDuration.Seconds())),
-		ThinkingMode:          thinkingMode,
+		Endpoint:                 endpoint,
+		ModelName:                modelName,
+		BatchTokenBudget:         parseEnvPositiveInt("NVIDIA_BATCH_TOKEN_BUDGET", maxTargetTokensPerPrompt),
+		MaxOutputTokens:          parseEnvPositiveInt("NVIDIA_MAX_OUTPUT_TOKENS", maxOutputTokensPerBatch),
+		MaxJobsPerBatch:          parseEnvPositiveInt("NVIDIA_MAX_JOBS_PER_BATCH", maxJobsPerBatch),
+		WorkerConcurrency:        parseEnvPositiveInt("NVIDIA_WORKER_CONCURRENCY", backgroundWorkerBatchSize),
+		RateLimitRPM:             parseEnvPositiveInt("NVIDIA_RATE_LIMIT_RPM", tokenBucketRatePerMinute),
+		MaxDescLength:            parseEnvPositiveInt("NVIDIA_MAX_DESC_LENGTH", maxJobDescriptionLength),
+		TickerIntervalSeconds:    parseEnvPositiveInt("NVIDIA_TICKER_INTERVAL_SECONDS", backgroundTickerIntervalSeconds),
+		MatchMinThreshold:        parseEnvPositiveInt("NVIDIA_MATCH_MIN_THRESHOLD", matchScoreMinThreshold),
+		HTTPTimeoutSeconds:       parseEnvPositiveInt("NVIDIA_HTTP_TIMEOUT_SECONDS", int(httpTimeoutDuration.Seconds())),
+		ProbeTimeoutSeconds:      parseEnvPositiveInt("NVIDIA_PROBE_TIMEOUT_SECONDS", int(defaultProbeTimeoutDuration.Seconds())),
+		ProbeMaxAttempts:         parseEnvPositiveInt("NVIDIA_PROBE_MAX_ATTEMPTS", maxProbeAttempts),
+		ProbeRetryDelaySeconds:   parseEnvPositiveInt("NVIDIA_PROBE_RETRY_DELAY_SECONDS", probeRetryDelaySeconds),
+		StreamIdleTimeoutSeconds: parseEnvPositiveInt("NVIDIA_STREAM_IDLE_TIMEOUT_SECONDS", defaultStreamIdleTimeoutSeconds),
+		MaxRetries:               parseEnvPositiveInt("NVIDIA_MAX_RETRIES", defaultMaxRetryAttempts),
+		RetryBackoffBaseSeconds:  parseEnvPositiveInt("NVIDIA_RETRY_BACKOFF_BASE_SECONDS", retryBackoffBaseSeconds),
+		RetryBackoffMaxSeconds:   parseEnvPositiveInt("NVIDIA_RETRY_BACKOFF_MAX_SECONDS", retryBackoffMaxSeconds),
+		Temperature:              parseEnvNonNegativeFloat("NVIDIA_BATCH_TEMPERATURE", defaultNvidiaTemperature),
+		TopP:                     parseEnvNonNegativeFloat("NVIDIA_BATCH_TOP_P", defaultNvidiaTopP),
+		ThinkingMode:             thinkingMode,
 	}
 }
 
@@ -493,8 +542,8 @@ func NewNvidiaNimService(databasePool *pgxpool.Pool, rawApiKey string) *NvidiaNi
 		}
 	}()
 
-	log.Printf("[NvidiaNimService] Initialized with single NVIDIA API Key (Model: %s, Budget: %d, MaxOut: %d, Concurrency: %d, Rate: %d RPM / 1 token per %.1fs)",
-		config.ModelName, config.BatchTokenBudget, config.MaxOutputTokens, config.WorkerConcurrency, config.RateLimitRPM, tokenIntervalSeconds)
+	log.Printf("[NvidiaNimService] Initialized with single NVIDIA API Key (Model: %s, Budget: %d, MaxJobs: %d, ProbeTimeout: %ds, MaxOut: %d, Concurrency: %d, Rate: %d RPM / 1 token per %.1fs)",
+		config.ModelName, config.BatchTokenBudget, config.MaxJobsPerBatch, config.ProbeTimeoutSeconds, config.MaxOutputTokens, config.WorkerConcurrency, config.RateLimitRPM, tokenIntervalSeconds)
 	return service
 }
 
@@ -824,19 +873,31 @@ func (s *NvidiaNimService) EvaluateForSingleUserWithResult(ctx context.Context, 
 }
 
 func (s *NvidiaNimService) effectiveProbeTimeout() time.Duration {
-	if s.ProbeTimeoutDuration > 0 {
+	if s != nil && s.ProbeTimeoutDuration > 0 {
 		return s.ProbeTimeoutDuration
 	}
-	configuredTimeout := time.Duration(s.effectiveConfig().HTTPTimeoutSeconds) * time.Second
-	if configuredTimeout > 0 && configuredTimeout < defaultProbeTimeoutDuration {
-		return configuredTimeout
+	if envProbeSeconds := parseEnvPositiveInt("NVIDIA_PROBE_TIMEOUT_SECONDS", 0); envProbeSeconds > 0 {
+		return time.Duration(envProbeSeconds) * time.Second
+	}
+	if timeoutSecs := s.effectiveConfig().ProbeTimeoutSeconds; timeoutSecs > 0 {
+		return time.Duration(timeoutSecs) * time.Second
 	}
 	return defaultProbeTimeoutDuration
 }
 
+/*
+EffectiveProbeTimeoutForTest exposes the resolved ProbeHealth request timeout for unit tests.
+*/
+func (s *NvidiaNimService) EffectiveProbeTimeoutForTest() time.Duration {
+	return s.effectiveProbeTimeout()
+}
+
 func (s *NvidiaNimService) effectiveProbeRetryDelay() time.Duration {
-	if s.ProbeRetryDelayDuration > 0 {
+	if s != nil && s.ProbeRetryDelayDuration > 0 {
 		return s.ProbeRetryDelayDuration
+	}
+	if delaySecs := s.effectiveConfig().ProbeRetryDelaySeconds; delaySecs > 0 {
+		return time.Duration(delaySecs) * time.Second
 	}
 	return time.Duration(probeRetryDelaySeconds) * time.Second
 }
@@ -870,8 +931,12 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 
 	probeTimeout := s.effectiveProbeTimeout()
 	retryDelay := s.effectiveProbeRetryDelay()
+	probeAttempts := s.effectiveConfig().ProbeMaxAttempts
+	if probeAttempts <= 0 {
+		probeAttempts = maxProbeAttempts
+	}
 
-	for attempt := 1; attempt <= maxProbeAttempts; attempt++ {
+	for attempt := 1; attempt <= probeAttempts; attempt++ {
 		select {
 		case <-s.tokenBucket:
 		case <-ctx.Done():
@@ -879,7 +944,7 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		}
 
 		log.Printf("[NvidiaNimProbe] Probing NVIDIA NIM health (Model: %s, Attempt %d/%d)...",
-			s.ModelName, attempt, maxProbeAttempts)
+			s.ModelName, attempt, probeAttempts)
 		requestStart := time.Now()
 
 		jsonBytes, errMarshal := json.Marshal(probePayload)
@@ -905,8 +970,8 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 			cancelProbe()
 			RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, 0, errDo)
 			log.Printf("[NvidiaNimProbe] Probe network error after %v (Attempt %d/%d): %v",
-				time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, errDo)
-			if attempt < maxProbeAttempts {
+				time.Since(requestStart).Truncate(time.Millisecond), attempt, probeAttempts, errDo)
+			if attempt < probeAttempts {
 				log.Printf("[NvidiaNimProbe] Retrying probe in %v...", retryDelay)
 				select {
 				case <-time.After(retryDelay):
@@ -924,15 +989,15 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		if httpResponse.StatusCode == http.StatusUnauthorized || httpResponse.StatusCode == http.StatusForbidden {
 			RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, httpResponse.StatusCode, fmt.Errorf("%s", string(bodyBytes)))
 			log.Printf("[NvidiaNimProbe] Probe returned unrecoverable HTTP %d after %v (Attempt %d/%d): %s. Failing probe.",
-				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, string(bodyBytes))
+				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, probeAttempts, string(bodyBytes))
 			return false
 		}
 
 		if errRead != nil || httpResponse.StatusCode != http.StatusOK {
 			RecordAIAPICall(ctx, s.DB, "nvidia_nim", s.ModelName, httpResponse.StatusCode, errRead)
 			log.Printf("[NvidiaNimProbe] Probe returned HTTP %d after %v (Attempt %d/%d): %s",
-				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, maxProbeAttempts, string(bodyBytes))
-			if attempt < maxProbeAttempts {
+				httpResponse.StatusCode, time.Since(requestStart).Truncate(time.Millisecond), attempt, probeAttempts, string(bodyBytes))
+			if attempt < probeAttempts {
 				log.Printf("[NvidiaNimProbe] Retrying probe in %v...", retryDelay)
 				select {
 				case <-time.After(retryDelay):
@@ -961,8 +1026,8 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		}
 
 		log.Printf("[NvidiaNimProbe] Unexpected probe response content (Attempt %d/%d): %s",
-			attempt, maxProbeAttempts, string(bodyBytes))
-		if attempt < maxProbeAttempts {
+			attempt, probeAttempts, string(bodyBytes))
+		if attempt < probeAttempts {
 			log.Printf("[NvidiaNimProbe] Retrying probe in %v...", retryDelay)
 			select {
 			case <-time.After(retryDelay):
@@ -972,7 +1037,7 @@ func (s *NvidiaNimService) ProbeHealth(ctx context.Context) bool {
 		}
 	}
 
-	log.Printf("[NvidiaNimProbe] Health probe failed after %d attempts.", maxProbeAttempts)
+	log.Printf("[NvidiaNimProbe] Health probe failed after %d attempts.", probeAttempts)
 	return false
 }
 
@@ -1291,8 +1356,8 @@ func (s *NvidiaNimService) callBatchEvaluationAPI(
 	payload := nvidiaRequest{
 		Model:       s.ModelName,
 		Messages:    messages,
-		Temperature: 1.0,
-		TopP:        0.95,
+		Temperature: cfg.Temperature,
+		TopP:        cfg.TopP,
 		MaxTokens:   cfg.MaxOutputTokens,
 		Stream:      true,
 		ChatTemplateKwargs: &nvidiaChatTemplateKwargs{
@@ -1340,8 +1405,25 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 		return nil, fmt.Errorf("failed marshaling request payload: %w", errMarshal)
 	}
 
-	maxAttempts := 3
-	backoffDuration := time.Duration(retryBackoffBaseSeconds) * time.Second
+	cfg := s.effectiveConfig()
+	maxAttempts := cfg.MaxRetries
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMaxRetryAttempts
+	}
+	baseBackoffSecs := cfg.RetryBackoffBaseSeconds
+	if baseBackoffSecs <= 0 {
+		baseBackoffSecs = retryBackoffBaseSeconds
+	}
+	maxBackoffSecs := cfg.RetryBackoffMaxSeconds
+	if maxBackoffSecs <= 0 {
+		maxBackoffSecs = retryBackoffMaxSeconds
+	}
+	idleTimeoutSecs := cfg.StreamIdleTimeoutSeconds
+	if idleTimeoutSecs <= 0 {
+		idleTimeoutSecs = defaultStreamIdleTimeoutSeconds
+	}
+	streamIdleTimeout := time.Duration(idleTimeoutSecs) * time.Second
+	backoffDuration := time.Duration(baseBackoffSecs) * time.Second
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		select {
@@ -1375,7 +1457,7 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 				return nil, fmt.Errorf("HTTP request failed after %d attempts: %w", maxAttempts, errDo)
 			}
 			sleepWithJitter(backoffDuration)
-			backoffDuration = capBackoff(backoffDuration * 2)
+			backoffDuration = capBackoffWithMax(backoffDuration*2, maxBackoffSecs)
 			continue
 		}
 
@@ -1397,7 +1479,7 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 			}
 			log.Printf("[Worker-%d] Backing off for %v before retry...", workerID, sleepDuration.Truncate(time.Millisecond))
 			sleepWithJitter(sleepDuration)
-			backoffDuration = capBackoff(backoffDuration * 2)
+			backoffDuration = capBackoffWithMax(backoffDuration*2, maxBackoffSecs)
 			continue
 		}
 
@@ -1410,7 +1492,7 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 				return nil, fmt.Errorf("NVIDIA API error HTTP %d: %s", httpResponse.StatusCode, string(bodyBytes))
 			}
 			sleepWithJitter(backoffDuration)
-			backoffDuration = capBackoff(backoffDuration * 2)
+			backoffDuration = capBackoffWithMax(backoffDuration*2, maxBackoffSecs)
 			continue
 		}
 
@@ -1423,10 +1505,10 @@ func (s *NvidiaNimService) executeNvidiaAPIWithRetry(ctx context.Context, payloa
 			lastChunkTime := time.Now()
 
 			for scanner.Scan() {
-				if time.Since(lastChunkTime) > 5*time.Minute {
-					log.Printf("[Worker-%d] Stream idle for 5 minutes with zero tokens received. Terminating connection.", workerID)
+				if time.Since(lastChunkTime) > streamIdleTimeout {
+					log.Printf("[Worker-%d] Stream idle for %v with zero tokens received. Terminating connection.", workerID, streamIdleTimeout)
 					httpResponse.Body.Close()
-					idleErr := fmt.Errorf("streaming connection idle timeout: no data received for 5 minutes")
+					idleErr := fmt.Errorf("streaming connection idle timeout: no data received for %v", streamIdleTimeout)
 					RecordAIAPICall(ctx, s.DB, "nvidia_nim", payload.Model, 0, idleErr)
 					return nil, idleErr
 				}
@@ -1517,9 +1599,11 @@ func sleepWithJitter(duration time.Duration) {
 	time.Sleep(time.Duration(float64(duration) * jitterMultiplier))
 }
 
-// capBackoff returns the given duration clamped to retryBackoffMaxSeconds.
-func capBackoff(duration time.Duration) time.Duration {
-	maximum := time.Duration(retryBackoffMaxSeconds) * time.Second
+func capBackoffWithMax(duration time.Duration, maxSeconds int) time.Duration {
+	if maxSeconds <= 0 {
+		maxSeconds = retryBackoffMaxSeconds
+	}
+	maximum := time.Duration(maxSeconds) * time.Second
 	if duration > maximum {
 		return maximum
 	}
@@ -1539,18 +1623,18 @@ SCHEMA FORMAT:
     {
       "job_id": "<job_id string copied verbatim from JOB LISTINGS>",
       "user_id": "<user_id string copied verbatim from CANDIDATE PROFILES>",
-      "match_score": <integer 0-100>,
-      "match_reasoning": "<detailed 2-3 line description detailing location compatibility, tech stack overlap, and experience comparison>",
-      "inferred_required_yoe": <integer minimum required years of experience inferred from JD, title, or requirements>,
       "standardized_location": "<standardized canonical location e.g. Bengaluru, India or Remote (Global)>",
       "work_model": "<remote|hybrid|onsite>",
-      "is_matched": <true|false>,
-      "notification_criteria_met": <true|false>,
+      "inferred_required_yoe": <integer minimum required years of experience inferred from JD, title, or requirements>,
       "salary_min": <number or null>,
       "salary_max": <number or null>,
       "salary_currency": <3-letter ISO currency code in original listing currency e.g. "USD", "INR", "EUR", "GBP", "CAD", "SGD", or null>,
       "salary_period": <"yearly"|"monthly"|"stipend"|"hourly"|"weekly"|"daily"|null>,
-      "employment_type": <"full_time"|"intern"|"intern_ppo"|"contract"|"part_time"|"freelance"|null>
+      "employment_type": <"full_time"|"intern"|"intern_ppo"|"contract"|"part_time"|"freelance"|null>,
+      "match_reasoning": "<detailed 2-3 line description detailing location compatibility, compensation conversion check, tech stack overlap, and experience comparison>",
+      "match_score": <integer 0-100 consistent with match_reasoning>,
+      "is_matched": <true|false>,
+      "notification_criteria_met": <true|false>
     }
   ]
 }
@@ -2892,17 +2976,20 @@ func applyExperienceAndLocationCaps(result *BatchMatchResultItem, profile *UserP
 	}
 	candidateYears := profile.ExperienceYears
 	jobMinimumYears := result.InferredRequiredYoE
+	maxDeficitAllowed := parseEnvNonNegativeInt("AI_MAX_YOE_DEFICIT_ALLOWED", defaultMaxYoEDeficitAllowed)
+	gapCap := parseEnvPositiveInt("AI_EXPERIENCE_GAP_SCORE_CAP", defaultExperienceGapScoreCap)
+	stretchCap := parseEnvPositiveInt("AI_STRETCH_ROLE_SCORE_CAP", defaultStretchRoleScoreCap)
 
 	if jobMinimumYears > 0 {
-		if jobMinimumYears > (candidateYears + 3) {
-			if result.MatchScore > 25 {
-				result.MatchScore = 25
+		if jobMinimumYears > (candidateYears + maxDeficitAllowed) {
+			if result.MatchScore > gapCap {
+				result.MatchScore = gapCap
 				result.MatchReasoning = fmt.Sprintf("[Experience Gap Cap] Job requires %d+ YoE, candidate has %d YoE. Tech fit scored %d%%. %s",
 					jobMinimumYears, candidateYears, result.MatchScore, result.MatchReasoning)
 			}
 		} else if jobMinimumYears > candidateYears {
-			if result.MatchScore > 70 {
-				result.MatchScore = 70
+			if result.MatchScore > stretchCap {
+				result.MatchScore = stretchCap
 				result.MatchReasoning = fmt.Sprintf("[Stretch Role Cap] Job requires %d+ YoE, candidate has %d YoE. Tech fit scored %d%%. %s",
 					jobMinimumYears, candidateYears, result.MatchScore, result.MatchReasoning)
 			}

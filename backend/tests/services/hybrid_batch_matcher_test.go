@@ -462,3 +462,73 @@ func TestNvidiaNimServiceProbeHealthTimeoutFailsFast(t *testing.T) {
 		t.Fatalf("expected ProbeHealth to fail fast under 1s, took %v", elapsed)
 	}
 }
+
+/*
+TestNvidiaNimDefaultsUseSixtySecondProbeAndHundredJobCap verifies 60s default probe timeout and 100-job NIM batch cap.
+*/
+func TestNvidiaNimDefaultsUseSixtySecondProbeAndHundredJobCap(t *testing.T) {
+	t.Setenv("NVIDIA_MAX_JOBS_PER_BATCH", "")
+	t.Setenv("NVIDIA_PROBE_TIMEOUT_SECONDS", "")
+
+	cfg := services.LoadNvidiaNimConfigFromEnv()
+	if cfg.MaxJobsPerBatch != 100 {
+		t.Fatalf("expected default NVIDIA_MAX_JOBS_PER_BATCH to be 100, got %d", cfg.MaxJobsPerBatch)
+	}
+
+	nvidiaService := services.NewNvidiaNimService(nil, "test-api-key")
+	if got := nvidiaService.EffectiveProbeTimeoutForTest(); got != 60*time.Second {
+		t.Fatalf("expected default ProbeHealth timeout to be 60s, got %v", got)
+	}
+
+	t.Setenv("NVIDIA_PROBE_TIMEOUT_SECONDS", "90")
+	if got := nvidiaService.EffectiveProbeTimeoutForTest(); got != 90*time.Second {
+		t.Fatalf("expected overridden NVIDIA_PROBE_TIMEOUT_SECONDS=90 to yield 90s, got %v", got)
+	}
+}
+
+/*
+TestLoadExtendedMatcherAndHybridEnvSettings verifies probe, retry, streaming, temperature, ticker, and experience cap env vars.
+*/
+func TestLoadExtendedMatcherAndHybridEnvSettings(t *testing.T) {
+	t.Setenv("NVIDIA_PROBE_TIMEOUT_SECONDS", "75")
+	t.Setenv("NVIDIA_PROBE_MAX_ATTEMPTS", "4")
+	t.Setenv("NVIDIA_PROBE_RETRY_DELAY_SECONDS", "15")
+	t.Setenv("NVIDIA_STREAM_IDLE_TIMEOUT_SECONDS", "420")
+	t.Setenv("NVIDIA_MAX_RETRIES", "5")
+	t.Setenv("NVIDIA_RETRY_BACKOFF_BASE_SECONDS", "90")
+	t.Setenv("NVIDIA_RETRY_BACKOFF_MAX_SECONDS", "240")
+	t.Setenv("NVIDIA_BATCH_TEMPERATURE", "0.2")
+	t.Setenv("NVIDIA_BATCH_TOP_P", "0.85")
+	t.Setenv("HYBRID_MATCHER_TICKER_SECONDS", "450")
+
+	cfg := services.LoadNvidiaNimConfigFromEnv()
+	if cfg.ProbeTimeoutSeconds != 75 || cfg.ProbeMaxAttempts != 4 || cfg.ProbeRetryDelaySeconds != 15 {
+		t.Fatalf("unexpected probe config: %+v", cfg)
+	}
+	if cfg.StreamIdleTimeoutSeconds != 420 || cfg.MaxRetries != 5 || cfg.RetryBackoffBaseSeconds != 90 || cfg.RetryBackoffMaxSeconds != 240 {
+		t.Fatalf("unexpected retry/stream config: %+v", cfg)
+	}
+	if cfg.Temperature != 0.2 || cfg.TopP != 0.85 {
+		t.Fatalf("unexpected sampling config: %+v", cfg)
+	}
+	if gotTicker := services.ResolveHybridTickerDuration(); gotTicker != 450*time.Second {
+		t.Fatalf("expected HYBRID_MATCHER_TICKER_SECONDS=450 to yield 450s, got %v", gotTicker)
+	}
+
+	geminiSvc := services.NewGeminiBatchMatchService(nil, "test-key")
+	t.Setenv("AI_MAX_YOE_DEFICIT_ALLOWED", "2")
+	t.Setenv("AI_EXPERIENCE_GAP_SCORE_CAP", "20")
+	t.Setenv("AI_STRETCH_ROLE_SCORE_CAP", "65")
+
+	stretch := services.GeminiMatchResult{JobID: "00000000-0000-0000-0000-000000000021", MatchScore: 80, InferredRequiredYoE: 2}
+	geminiSvc.ApplyExperienceAndLocationCapsForTest(&stretch, &services.UserProfileData{ExperienceYears: 0})
+	if stretch.MatchScore != 65 {
+		t.Fatalf("expected AI_STRETCH_ROLE_SCORE_CAP=65 to cap 2 YoE stretch at 65, got %d", stretch.MatchScore)
+	}
+
+	deficit := services.GeminiMatchResult{JobID: "00000000-0000-0000-0000-000000000022", MatchScore: 80, InferredRequiredYoE: 3}
+	geminiSvc.ApplyExperienceAndLocationCapsForTest(&deficit, &services.UserProfileData{ExperienceYears: 0})
+	if deficit.MatchScore != 20 {
+		t.Fatalf("expected AI_MAX_YOE_DEFICIT_ALLOWED=2 + AI_EXPERIENCE_GAP_SCORE_CAP=20 to cap 3 YoE at 20, got %d", deficit.MatchScore)
+	}
+}
