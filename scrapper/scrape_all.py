@@ -241,7 +241,18 @@ SINGLE_CALL_FEED_SITES = [
     Site.REMOTIVE,
     Site.ARBEITNOW,
     Site.JOBICY,
+    Site.LANDING_JOBS,
+    Site.BUILTIN,
+    Site.CUTSHORT,
+    Site.INSTAHYRE,
+    Site.INTERNSHALA,
 ]
+
+INDIA_SINGLE_CALL_SITES = frozenset({
+    Site.CUTSHORT,
+    Site.INSTAHYRE,
+    Site.INTERNSHALA,
+})
 
 KEYWORD_SEARCHABLE_INDIA_SITES = [
     Site.INDEED,
@@ -277,7 +288,7 @@ ATS_DETECTION_PATTERNS = [
     (re.compile(r"apply\.workable\.com/([a-zA-Z0-9_\-\.]+)"), "workable"),
     (re.compile(r"ats\.rippling\.com/([a-zA-Z0-9_\-\.]+)"), "rippling"),
     (re.compile(r"([a-z0-9-]+)\.breezy\.hr"), "breezy"),
-    (re.compile(r"([a-z0-9-]+)\.fa\.oraclecloud\.com"), "oracle_cloud"),
+    (re.compile(r"([a-z0-9-]+(?:\.fa(?:\.[a-z0-9-]+)?))\.oraclecloud\.com"), "oracle_cloud"),
     (re.compile(r"([a-z0-9-]+)\.icims\.com"), "icims"),
     (re.compile(r"([a-z0-9-]+)\.successfactors\.(?:com|eu)/careers"), "successfactors"),
     (re.compile(r"[/?]jv/([a-zA-Z0-9_\-]+)(?:/|$)", re.IGNORECASE), "jobvite"),
@@ -696,11 +707,14 @@ def extract_ats_slug(job_url: str) -> tuple[str, str] | None:
                 if is_valid_ats_slug(encoded_slug):
                     return "workday", encoded_slug
 
-    if ".fa.oraclecloud.com" in normalized_url:
-        host_domain = job_url.split("://")[-1].split("/")[0]
-        slug = host_domain.split(".")[0].strip().lower()
-        if is_valid_ats_slug(slug):
-            return "oracle_cloud", slug
+    if ".oraclecloud.com" in normalized_url and ".fa." in normalized_url:
+        host_domain = job_url.split("://")[-1].split("/")[0].lower()
+        host_prefix = host_domain.split(".oraclecloud.com")[0].strip()
+        host_parts = host_prefix.split(".")
+        if len(host_parts) == 2 and host_parts[1] == "fa" and is_valid_ats_slug(host_parts[0]):
+            return "oracle_cloud", host_parts[0]
+        if len(host_parts) >= 3 and host_parts[1] == "fa" and is_valid_ats_slug(host_prefix):
+            return "oracle_cloud", host_prefix
 
     if ".icims.com" in normalized_url:
         host_domain = job_url.split("://")[-1].split("/")[0]
@@ -1632,25 +1646,8 @@ def enrich_linkedin_descriptions(
 
 
 ORACLE_CLOUD_TENANTS: list[dict] = [
-    {"tenant": "jpmc",        "site_number": "CX_1001", "company": "JPMorgan Chase"},
-    {"tenant": "bofa",        "site_number": "CX_1001", "company": "Bank of America"},
-    {"tenant": "wellsfargo",  "site_number": "CX_1001", "company": "Wells Fargo"},
-    {"tenant": "gs",          "site_number": "CX_1001", "company": "Goldman Sachs"},
-    {"tenant": "oracle",      "site_number": "CX_1001", "company": "Oracle"},
-    {"tenant": "deloitte",    "site_number": "CX_1001", "company": "Deloitte"},
-    {"tenant": "pwc",         "site_number": "CX_1001", "company": "PwC"},
-    {"tenant": "accenture",   "site_number": "CX_1001", "company": "Accenture"},
-    {"tenant": "ey",          "site_number": "CX_1001", "company": "EY"},
-    {"tenant": "kpmg",        "site_number": "CX_1001", "company": "KPMG"},
-    {"tenant": "ibm",         "site_number": "CX_1001", "company": "IBM"},
-    {"tenant": "boeing",      "site_number": "CX_1001", "company": "Boeing"},
-    {"tenant": "siemens",     "site_number": "CX_1001", "company": "Siemens"},
-    {"tenant": "capgemini",   "site_number": "CX_1001", "company": "Capgemini"},
-    {"tenant": "wipro",       "site_number": "CX_1001", "company": "Wipro"},
-    {"tenant": "infosys",     "site_number": "CX_1001", "company": "Infosys"},
-    {"tenant": "hcltech",     "site_number": "CX_1001", "company": "HCL Technologies"},
-    {"tenant": "tcs",         "site_number": "CX_1001", "company": "TCS"},
-    {"tenant": "cognizant",   "site_number": "CX_1001", "company": "Cognizant"},
+    {"tenant": "jpmc",   "host": "jpmc.fa.oraclecloud.com",     "site_number": "CX_1001", "company": "JPMorgan Chase"},
+    {"tenant": "oracle", "host": "eeho.fa.us2.oraclecloud.com", "site_number": "CX_1",    "company": "Oracle"},
 ]
 
 ORACLE_CLOUD_TECH_KEYWORDS = [
@@ -1664,16 +1661,29 @@ ORACLE_CLOUD_TECH_KEYWORDS = [
 ]
 
 
-def probe_oracle_cloud_site_number(tenant: str) -> str | None:
+def resolve_oracle_host(tenant: str, explicit_host: str | None = None) -> str:
+    """
+    Resolves the full Oracle Cloud HCM hostname from an explicit host or tenant slug.
+    """
+    if explicit_host:
+        return explicit_host.strip().lower()
+    cleaned = tenant.strip().lower()
+    if ".fa." in cleaned:
+        return f"{cleaned}.oraclecloud.com"
+    return f"{cleaned}.fa.oraclecloud.com"
+
+
+def probe_oracle_cloud_site_number(tenant: str, host: str | None = None) -> str | None:
     """
     Probes the Oracle Cloud HCM CandidateExperience portal for a given tenant to discover
     its site number by following the redirect from the careers landing page.
     Returns the site number string (e.g. 'CX_1001') or None if the tenant is unreachable.
     """
-    probe_url = f"https://{tenant}.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1"
+    resolved_host = resolve_oracle_host(tenant, host)
+    probe_url = f"https://{resolved_host}/hcmUI/CandidateExperience/en/sites/CX_1"
     site_number_pattern = re.compile(r"/sites/(CX_\d+)", re.IGNORECASE)
     try:
-        response = HTTP_PROBE_SESSION.get(probe_url, timeout=8, allow_redirects=True)
+        response = HTTP_PROBE_SESSION.get(probe_url, timeout=5, allow_redirects=True)
         site_match = site_number_pattern.search(response.url)
         if site_match:
             return site_match.group(1)
@@ -1685,12 +1695,12 @@ def probe_oracle_cloud_site_number(tenant: str) -> str | None:
     return None
 
 
-
 ORACLE_SITE_NUMBER_CACHE: dict[str, str] = {}
+UNREACHABLE_ORACLE_HOSTS: set[str] = set()
 ORACLE_SITE_CACHE_LOCK = threading.Lock()
 
 
-def resolve_oracle_site_number(tenant: str, fallback_site_number: str) -> str:
+def resolve_oracle_site_number(tenant: str, fallback_site_number: str, host: str | None = None) -> str:
     """
     Resolves the Oracle Cloud CandidateExperience site number for a tenant.
     Consults an in-memory cache first, probing the live portal on cache miss.
@@ -1699,7 +1709,7 @@ def resolve_oracle_site_number(tenant: str, fallback_site_number: str) -> str:
         if tenant in ORACLE_SITE_NUMBER_CACHE:
             return ORACLE_SITE_NUMBER_CACHE[tenant]
 
-    discovered = probe_oracle_cloud_site_number(tenant)
+    discovered = probe_oracle_cloud_site_number(tenant, host=host)
     resolved = discovered or fallback_site_number
 
     with ORACLE_SITE_CACHE_LOCK:
@@ -1719,20 +1729,35 @@ def scrape_single_oracle_cloud_tenant(
     streams in-scope jobs to the backend, and calls the telemetry callback.
     """
     tenant = tenant_config["tenant"]
-    fallback_site_number = tenant_config.get("site_number", "CX_1001")
-    site_number = resolve_oracle_site_number(tenant, fallback_site_number)
-    company_name = tenant_config["company"]
+    resolved_host = resolve_oracle_host(tenant, tenant_config.get("host"))
     telemetry_key = f"oracle_cloud:{tenant}:{keyword}"
+    with ORACLE_SITE_CACHE_LOCK:
+        if resolved_host in UNREACHABLE_ORACLE_HOSTS:
+            source_stats_callback(telemetry_key, 0, 0.0, "Skipped unreachable host")
+            return []
+
+    fallback_site_number = tenant_config.get("site_number", "CX_1001")
+    site_number = resolve_oracle_site_number(tenant, fallback_site_number, host=resolved_host)
+    company_name = tenant_config["company"]
     start_time = time.time()
     extracted_jobs: list[dict] = []
 
     try:
-        scraper = OracleCloud(
-            tenant=tenant,
-            site_number=site_number,
-            company_name=company_name,
-            user_agent=USER_AGENT,
-        )
+        try:
+            scraper = OracleCloud(
+                tenant=tenant,
+                site_number=site_number,
+                company_name=company_name,
+                host=resolved_host,
+                user_agent=USER_AGENT,
+            )
+        except TypeError:
+            scraper = OracleCloud(
+                tenant=tenant,
+                site_number=site_number,
+                company_name=company_name,
+                user_agent=USER_AGENT,
+            )
         scraper_input = ScraperInput(
             site_type=[Site.ORACLE_CLOUD],
             search_term=keyword,
@@ -1752,6 +1777,12 @@ def scrape_single_oracle_cloud_tenant(
         elapsed = time.time() - start_time
         logger.info(f"[oracle_cloud:{tenant}] '{keyword}' → {len(extracted_jobs)} in-scope jobs in {elapsed:.1f}s")
         source_stats_callback(telemetry_key, len(extracted_jobs), elapsed, None)
+    except (ConnectionError, TimeoutError, OSError) as net_error:
+        elapsed = time.time() - start_time
+        with ORACLE_SITE_CACHE_LOCK:
+            UNREACHABLE_ORACLE_HOSTS.add(resolved_host)
+        logger.warning(f"[oracle_cloud:{tenant}] Unreachable host {resolved_host}; caching skip: {net_error}")
+        source_stats_callback(telemetry_key, 0, elapsed, str(net_error))
     except Exception as tenant_error:
         elapsed = time.time() - start_time
         logger.error(f"[oracle_cloud:{tenant}] '{keyword}' failed: {type(tenant_error).__name__}: {tenant_error}")
@@ -1936,9 +1967,14 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                 for feed_site in SINGLE_CALL_FEED_SITES:
                     if target_platform is not None and target_platform != feed_site.value:
                         continue
+                    is_india_feed = feed_site in INDIA_SINGLE_CALL_SITES
                     board_futures.append(
                         primary_executor.submit(
-                            scrape_board_site_keyword, feed_site, "software engineer", None, True
+                            scrape_board_site_keyword,
+                            feed_site,
+                            "software engineer",
+                            "India" if is_india_feed else None,
+                            not is_india_feed,
                         )
                     )
 
@@ -1977,8 +2013,9 @@ def run_orchestration(target_platform: str | None = None) -> dict:
                         known_oracle_tenants.add(cleaned_tenant)
                         active_oracle_tenants.append({
                             "tenant": cleaned_tenant,
+                            "host": resolve_oracle_host(cleaned_tenant),
                             "site_number": "CX_1001",
-                            "company": cleaned_tenant.capitalize(),
+                            "company": cleaned_tenant.split(".")[0].capitalize(),
                         })
                 if target_platform is not None and target_platform != Site.ORACLE_CLOUD.value:
                     active_oracle_tenants = []

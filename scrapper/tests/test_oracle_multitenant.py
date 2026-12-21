@@ -218,3 +218,22 @@ class TestOracleSingleTenantScraper:
         args, _ = mock_callback.call_args
         assert args[1] == 0
         assert "Oracle API 500" in args[3]
+
+    def test_unreachable_oracle_tenant_short_circuits_subsequent_calls(self):
+        """
+        Verifies unreachable Oracle Cloud hosts are cached once and skipped on subsequent keywords.
+        """
+        from scrape_all import UNREACHABLE_ORACLE_HOSTS, ORACLE_CLOUD_TENANTS
+        with ORACLE_SITE_CACHE_LOCK:
+            UNREACHABLE_ORACLE_HOSTS.clear()
+        tenant_cfg = {"tenant": "deadcorp", "site_number": "CX_1001", "company": "DeadCorp"}
+        cb = MagicMock()
+        with patch("scrape_all.OracleCloud") as mock_oracle_cls:
+            mock_oracle_cls.return_value.scrape.side_effect = ConnectionError("DNS fail")
+            scrape_single_oracle_cloud_tenant(tenant_cfg, "software engineer", None, cb)
+            scrape_single_oracle_cloud_tenant(tenant_cfg, "backend engineer", None, cb)
+        assert mock_oracle_cls.call_count == 1
+        active_tenants = {item["tenant"] for item in ORACLE_CLOUD_TENANTS}
+        assert "jpmc" in active_tenants
+        assert "oracle" in active_tenants
+        assert "wipro" not in active_tenants

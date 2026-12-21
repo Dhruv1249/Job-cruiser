@@ -1592,6 +1592,32 @@ class TestDirectCareerProcessing(unittest.TestCase):
         register_discovered_ats_slug("greenhouse", "embed")
         mock_post.assert_not_called()
 
+    def test_extract_ats_slug_regional_oracle_cloud(self):
+        """
+        Verify extract_ats_slug handles both standard and regional Oracle Cloud HCM domains.
+        """
+        self.assertEqual(
+            extract_ats_slug("https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001"),
+            ("oracle_cloud", "jpmc"),
+        )
+        self.assertEqual(
+            extract_ats_slug("https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/123"),
+            ("oracle_cloud", "eeho.fa.us2"),
+        )
+
+    def test_single_call_feed_sites_include_india_and_remote_boards(self):
+        """
+        Verify SINGLE_CALL_FEED_SITES includes Cutshort, Instahyre, Internshala, LandingJobs, and BuiltIn.
+        """
+        for expected_site in (
+            Site.CUTSHORT,
+            Site.INSTAHYRE,
+            Site.INTERNSHALA,
+            Site.LANDING_JOBS,
+            Site.BUILTIN,
+        ):
+            self.assertIn(expected_site, SINGLE_CALL_FEED_SITES)
+
     def test_default_keywords_and_city_split_config(self):
         """
         Verify curated DEFAULT_KEYWORDS has around 60 entries and city splits cover top broad India roles.
