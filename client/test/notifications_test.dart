@@ -45,8 +45,46 @@ void main() {
       expect(service.resolveNotificationPayload({'job_id': 'abc-1', 'type': 'high_match'}), equals('abc-1'));
       expect(service.resolveNotificationPayload({'jobId': 'abc-2'}), equals('abc-2'));
       expect(service.resolveNotificationPayload({'job_id': 'abc-3', 'type': 'application_ready'}), equals('tailor:abc-3'));
+      expect(service.resolveNotificationPayload({'job_id': 'abc-4', 'type': 'tailor_completed'}), equals('tailor:abc-4'));
       expect(service.resolveNotificationPayload({'type': 'admin_alert'}), isNull);
       expect(service.resolveNotificationPayload({'job_id': '   '}), isNull);
+    });
+
+    test('triggers onMarkNotificationRead on cold start replay and mark_as_read action without opening job', () async {
+      final service = FCMService.instance;
+      service.onNotificationTap = null;
+      service.onMarkNotificationRead = null;
+
+      service.handleNotificationData({
+        'notification_id': 'notif-cold-1',
+        'job_id': 'job-cold-mark-1',
+        'type': 'high_match',
+      });
+
+      final markedTargets = <String>[];
+      final tappedTargets = <String>[];
+
+      service.onMarkNotificationRead = (notificationId, jobId) async {
+        markedTargets.add('${notificationId ?? ''}|${jobId ?? ''}');
+      };
+      service.onNotificationTap = tappedTargets.add;
+
+      expect(markedTargets, equals(['notif-cold-1|job-cold-mark-1']));
+      expect(tappedTargets, equals(['job-cold-mark-1']));
+
+      service.handleNotificationData(
+        {
+          'notification_id': 'notif-action-2',
+          'job_id': 'job-action-2',
+        },
+        markReadOnly: true,
+      );
+
+      expect(markedTargets, equals(['notif-cold-1|job-cold-mark-1', 'notif-action-2|job-action-2']));
+      expect(tappedTargets, equals(['job-cold-mark-1']));
+
+      service.onNotificationTap = null;
+      service.onMarkNotificationRead = null;
     });
   });
 
@@ -137,6 +175,37 @@ void main() {
       expect(find.text('View Documents'), findsOneWidget);
       expect(find.text('2h ago'), findsOneWidget);
       expect(find.byIcon(Icons.description), findsOneWidget);
+      expect(find.text('Mark read'), findsOneWidget);
+    });
+
+    testWidgets('hides per-item Mark read button on already read notifications', (tester) async {
+      tester.view.physicalSize = const Size(1200, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final readNotification = {
+        'id': 'notif-read-1',
+        'job_id': 'job-111',
+        'title': 'High Match Found (85%): Staff Engineer',
+        'message': 'Matched Staff Engineer role.',
+        'reasoning': '',
+        'is_read': true,
+        'created_at': DateTime.now().toIso8601String(),
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NotificationsSheet(
+              initialNotifications: [readNotification],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      expect(find.text('High Match Found (85%): Staff Engineer'), findsOneWidget);
+      expect(find.text('Mark read'), findsNothing);
     });
   });
 }

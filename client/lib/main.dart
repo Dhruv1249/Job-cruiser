@@ -248,6 +248,7 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      FCMService.instance.onMarkNotificationRead = _handleMarkNotificationRead;
       FCMService.instance.onNotificationTap = _handleNotificationJobTap;
       unawaited(FCMService.instance.checkPendingLaunchNotification());
     });
@@ -256,10 +257,23 @@ class _JobCruiserShellState extends State<JobCruiserShell> with WidgetsBindingOb
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    FCMService.instance.onMarkNotificationRead = null;
     FCMService.instance.onNotificationTap = null;
     _notificationPollingTimer?.cancel();
     _inboxRefreshTrigger.dispose();
     super.dispose();
+  }
+
+  Future<void> _handleMarkNotificationRead(String? notificationId, String? jobId) async {
+    var marked = false;
+    if (notificationId != null && notificationId.isNotEmpty) {
+      marked = await _apiService.markNotificationRead(notificationId);
+    } else if (jobId != null && jobId.isNotEmpty) {
+      marked = await _apiService.markNotificationsReadByJob(jobId);
+    }
+    if (marked && mounted) {
+      _loadUnreadNotificationsCount();
+    }
   }
 
   @override

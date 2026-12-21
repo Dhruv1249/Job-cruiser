@@ -946,8 +946,9 @@ func (handler *TailorHandler) TailorApplicationAsync(ginContext *gin.Context) {
 			}
 			failTitle := fmt.Sprintf("Tailoring Failed: %s", jRecord.Company)
 			failMessage := fmt.Sprintf("Failed connecting to Open-Overleaf for %s: %s", jRecord.Title, clientError.Error())
-			_, _ = handler.DB.Exec(backgroundCtx, `INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false)`, uID, jID, failTitle, failMessage)
-			handler.sendTailorFCMNotification(backgroundCtx, uID, jID, failTitle, failMessage)
+			var failNotificationID string
+			_ = handler.DB.QueryRow(backgroundCtx, `INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false) RETURNING id`, uID, jID, failTitle, failMessage).Scan(&failNotificationID)
+			handler.sendTailorFCMNotification(backgroundCtx, uID, jID, failNotificationID, failTitle, failMessage)
 			return
 		}
 
@@ -980,8 +981,9 @@ func (handler *TailorHandler) TailorApplicationAsync(ginContext *gin.Context) {
 			}
 			failTitle := fmt.Sprintf("Tailoring Failed: %s", jRecord.Company)
 			failMessage := fmt.Sprintf("Failed generating resume for %s: %s", jRecord.Title, resumeError.Error())
-			_, _ = handler.DB.Exec(backgroundCtx, `INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false)`, uID, jID, failTitle, failMessage)
-			handler.sendTailorFCMNotification(backgroundCtx, uID, jID, failTitle, failMessage)
+			var failNotificationID string
+			_ = handler.DB.QueryRow(backgroundCtx, `INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false) RETURNING id`, uID, jID, failTitle, failMessage).Scan(&failNotificationID)
+			handler.sendTailorFCMNotification(backgroundCtx, uID, jID, failNotificationID, failTitle, failMessage)
 			return
 		}
 
@@ -1013,8 +1015,9 @@ func (handler *TailorHandler) TailorApplicationAsync(ginContext *gin.Context) {
 			}
 			failTitle := fmt.Sprintf("Cover Letter Failed: %s", jRecord.Company)
 			failMessage := fmt.Sprintf("Resume succeeded but cover letter failed for %s: %s", jRecord.Title, coverError.Error())
-			_, _ = handler.DB.Exec(backgroundCtx, `INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false)`, uID, jID, failTitle, failMessage)
-			handler.sendTailorFCMNotification(backgroundCtx, uID, jID, failTitle, failMessage)
+			var failNotificationID string
+			_ = handler.DB.QueryRow(backgroundCtx, `INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false) RETURNING id`, uID, jID, failTitle, failMessage).Scan(&failNotificationID)
+			handler.sendTailorFCMNotification(backgroundCtx, uID, jID, failNotificationID, failTitle, failMessage)
 			return
 		}
 
@@ -1032,12 +1035,13 @@ func (handler *TailorHandler) TailorApplicationAsync(ginContext *gin.Context) {
 
 		successTitle := fmt.Sprintf("Application Ready: %s", jRecord.Company)
 		successMessage := fmt.Sprintf("Your tailored resume (%d p) and cover letter (%d p) for %s at %s are ready in Open-Overleaf.", resumeResult.CompileResult.PageCount, coverResult.CompileResult.PageCount, jRecord.Title, jRecord.Company)
-		_, _ = handler.DB.Exec(
+		var successNotificationID string
+		_ = handler.DB.QueryRow(
 			backgroundCtx,
-			`INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false)`,
+			`INSERT INTO notifications (user_id, job_id, title, message, is_read) VALUES ($1, $2, $3, $4, false) RETURNING id`,
 			uID, jID, successTitle, successMessage,
-		)
-		handler.sendTailorFCMNotification(backgroundCtx, uID, jID, successTitle, successMessage)
+		).Scan(&successNotificationID)
+		handler.sendTailorFCMNotification(backgroundCtx, uID, jID, successNotificationID, successTitle, successMessage)
 	}(context.Background(), userID, payload.JobID, jobRecord, userBio, targetResumePages, targetCoverLetterPages, resumeVersionID, coverVersionID, folderPath, resumeTemplatePath, coverLetterTemplatePath)
 
 	ginContext.JSON(http.StatusAccepted, gin.H{
@@ -1165,27 +1169,31 @@ func (handler *TailorHandler) SeedDefaultTemplates(ginContext *gin.Context) {
 	})
 }
 
-func (handler *TailorHandler) sendTailorFCMNotification(ctx context.Context, userID string, jobID string, title string, body string) {
+func (handler *TailorHandler) sendTailorFCMNotification(ctx context.Context, userID string, jobID string, notificationID string, title string, body string) {
 	if handler.FCMService == nil || handler.DB == nil {
 		return
 	}
 	var fcmToken string
 	queryError := handler.DB.QueryRow(ctx, `SELECT COALESCE(fcm_token, '') FROM users WHERE id = $1`, userID).Scan(&fcmToken)
 	if queryError == nil && fcmToken != "" {
-		go func() {
+		fcmData := map[string]string{
+			"job_id": jobID,
+			"type":   "tailor_completed",
+		}
+		if notificationID != "" {
+			fcmData["notification_id"] = notificationID
+		}
+		go func(pushData map[string]string) {
 			pushError := handler.FCMService.SendPushNotification(
 				context.Background(),
 				fcmToken,
 				title,
 				body,
-				map[string]string{
-					"job_id": jobID,
-					"type":   "tailor_completed",
-				},
+				pushData,
 			)
 			if pushError != nil {
 				log.Printf("[FCM] Tailoring push delivery failed for user %s: %v", userID, pushError)
 			}
-		}()
+		}(fcmData)
 	}
 }

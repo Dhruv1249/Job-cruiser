@@ -269,6 +269,7 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                           itemBuilder: (context, index) {
                             final notification = _notifications[index];
                             final title = notification['title']?.toString() ?? '';
+                            final notificationId = notification['id']?.toString() ?? '';
                             final isRead = notification['is_read'] == true;
                             final timeString = _formatTimestamp(notification['created_at']?.toString());
                             final parsedContent = _extractSummaryAndReasoning(notification);
@@ -357,15 +358,35 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                                               ],
                                             ),
                                           ),
-                                          if (!isRead)
+                                          if (!isRead) ...[
+                                            if (notificationId.isNotEmpty)
+                                              TextButton(
+                                                onPressed: () => _markAsRead(notificationId, index),
+                                                style: TextButton.styleFrom(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                  minimumSize: Size.zero,
+                                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                ),
+                                                child: const Text(
+                                                  'Mark read',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: AppColors.primary,
+                                                  ),
+                                                ),
+                                              ),
+                                            const SizedBox(width: 4),
                                             Container(
                                               width: 8,
                                               height: 8,
+                                              margin: const EdgeInsets.only(top: 6),
                                               decoration: const BoxDecoration(
                                                 color: AppColors.matchGreen,
                                                 shape: BoxShape.circle,
                                               ),
                                             ),
+                                          ],
                                         ],
                                       ),
                                       if (summaryText.isNotEmpty) ...[

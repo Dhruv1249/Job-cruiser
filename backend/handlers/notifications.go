@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -111,6 +112,40 @@ func (handler *NotificationsHandler) MarkNotificationAsRead(ginContext *gin.Cont
 	}
 
 	ginContext.JSON(http.StatusOK, gin.H{"message": "Notification marked as read"})
+}
+
+/*
+MarkJobNotificationsAsRead marks all unread notifications linked to the specified job ID for the authenticated user as read.
+*/
+func (handler *NotificationsHandler) MarkJobNotificationsAsRead(ginContext *gin.Context) {
+	userIDValue, exists := ginContext.Get("user_id")
+	if !exists {
+		ginContext.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+		return
+	}
+	userID := fmt.Sprintf("%v", userIDValue)
+	jobID := strings.TrimSpace(ginContext.Param("job_id"))
+	if jobID == "" {
+		ginContext.JSON(http.StatusBadRequest, gin.H{"error": "job_id is required"})
+		return
+	}
+
+	if handler.DB == nil {
+		ginContext.JSON(http.StatusInternalServerError, gin.H{"error": "Database unavailable"})
+		return
+	}
+
+	_, updateError := handler.DB.Exec(
+		ginContext.Request.Context(),
+		`UPDATE notifications SET is_read = true WHERE user_id = $1 AND job_id = $2 AND is_read = false`,
+		userID, jobID,
+	)
+	if updateError != nil {
+		ginContext.JSON(http.StatusInternalServerError, gin.H{"error": "Failed updating job notifications: " + updateError.Error()})
+		return
+	}
+
+	ginContext.JSON(http.StatusOK, gin.H{"message": "Job notifications marked as read"})
 }
 
 /*

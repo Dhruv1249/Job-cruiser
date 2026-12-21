@@ -39,6 +39,19 @@ func TestNotificationsRequiresAuthentication(t *testing.T) {
 		}
 	})
 
+	t.Run("mark job notifications read unauthorized without user_id", func(t *testing.T) {
+		router := gin.New()
+		router.POST("/api/notifications/by-job/:job_id/read", notificationsHandler.MarkJobNotificationsAsRead)
+
+		httpRequest, _ := http.NewRequest(http.MethodPost, "/api/notifications/by-job/job-123/read", nil)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httpRequest)
+
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 Unauthorized, got %d", recorder.Code)
+		}
+	})
+
 	t.Run("mark all read unauthorized without user_id", func(t *testing.T) {
 		router := gin.New()
 		router.POST("/api/notifications/read-all", notificationsHandler.MarkAllNotificationsAsRead)

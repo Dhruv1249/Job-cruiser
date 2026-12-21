@@ -266,6 +266,7 @@ func main() {
 		protected.POST("/tailor/templates/seed", tailorHandler.SeedDefaultTemplates)
 		protected.GET("/notifications", notificationsHandler.GetNotifications)
 		protected.POST("/notifications/:id/read", notificationsHandler.MarkNotificationAsRead)
+		protected.POST("/notifications/by-job/:job_id/read", notificationsHandler.MarkJobNotificationsAsRead)
 		protected.POST("/notifications/read-all", notificationsHandler.MarkAllNotificationsAsRead)
 		protected.GET("/notifications/unread-count", notificationsHandler.GetUnreadNotificationsCount)
 		protected.PUT("/notifications/fcm-token", notificationsHandler.RegisterFCMToken)

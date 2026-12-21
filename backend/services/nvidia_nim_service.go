@@ -2587,9 +2587,11 @@ func notifyUserOnHighMatch(
 
 	insertNotificationQuery := `
 		INSERT INTO notifications (user_id, job_id, title, message, reasoning, is_read)
-		VALUES ($1, $2, $3, $4, $5, false);
+		VALUES ($1, $2, $3, $4, $5, false)
+		RETURNING id;
 	`
-	_, insertError := databasePool.Exec(ctx, insertNotificationQuery, profile.UserID, jobID, notificationTitle, notificationMessage, cleanReasoning)
+	var notificationID string
+	insertError := databasePool.QueryRow(ctx, insertNotificationQuery, profile.UserID, jobID, notificationTitle, notificationMessage, cleanReasoning).Scan(&notificationID)
 	if insertError == nil {
 		markNotifiedQuery := `
 			UPDATE user_job_matches
@@ -2599,21 +2601,25 @@ func notifyUserOnHighMatch(
 		_, _ = databasePool.Exec(ctx, markNotifiedQuery, profile.UserID, jobID)
 
 		if fcmService != nil && profile.FCMToken != "" {
-			go func() {
+			fcmData := map[string]string{
+				"job_id": jobID,
+				"type":   "high_match",
+			}
+			if notificationID != "" {
+				fcmData["notification_id"] = notificationID
+			}
+			go func(pushData map[string]string) {
 				pushErr := fcmService.SendPushNotification(
 					context.Background(),
 					profile.FCMToken,
 					notificationTitle,
 					fmt.Sprintf("%d%% match for %s at %s", matchScore, jobTitle, companyName),
-					map[string]string{
-						"job_id": jobID,
-						"type":   "high_match",
-					},
+					pushData,
 				)
 				if pushErr != nil {
 					log.Printf("[FCM] push delivery failed for user %s: %v", profile.UserID, pushErr)
 				}
-			}()
+			}(fcmData)
 		}
 	}
 }

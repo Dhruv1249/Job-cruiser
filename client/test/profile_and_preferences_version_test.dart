@@ -85,6 +85,32 @@ void main() {
       expect(documentsContainerWidth, equals(matchingSetupWidth));
     });
 
+    testWidgets('ProfilePage hides full custom prompt body and shows configured summary', (tester) async {
+      tester.view.physicalSize = const Size(1200, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: ProfilePage(
+            initialProfileData: {
+              'full_name': 'Dhruv Dev',
+              'primary_email': 'dhruv@example.com',
+            },
+            initialPreferencesData: {
+              'custom_matching_prompt': '1. TECH & SKILL FILTER (STRICT)\nSECRET LONG PROMPT BODY',
+            },
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('Configured (edit in Preferences)'), findsOneWidget);
+      expect(find.textContaining('SECRET LONG PROMPT BODY'), findsNothing);
+    });
+
     testWidgets('SetPreferencesScreen renders multi-currency selector and period when salary minimum is enabled', (tester) async {
       tester.view.physicalSize = const Size(1200, 3200);
       tester.view.devicePixelRatio = 1.0;

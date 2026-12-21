@@ -1382,6 +1382,20 @@ class ApiService {
     }
   }
 
+  /// Marks all notifications linked to the given job ID as read.
+  Future<bool> markNotificationsReadByJob(String jobId) async {
+    try {
+      final response = await _dio.post('/notifications/by-job/$jobId/read');
+      return response.statusCode == 200;
+    } on DioException catch (e) {
+      _logger.e(e.response?.data);
+      return false;
+    } catch (e) {
+      _logger.e(e);
+      return false;
+    }
+  }
+
   /// Marks all user notifications as read.
   Future<bool> markAllNotificationsRead() async {
     try {

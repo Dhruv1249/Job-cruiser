@@ -12,6 +12,7 @@ const String _notificationChannelId = 'job_cruiser_high_match';
 const String _notificationChannelName = 'High Match Alerts';
 const String _notificationChannelDescription =
     'Push alerts when a job matches above your threshold score.';
+const String _markAsReadActionId = 'mark_as_read';
 
 /// Handles FCM token registration, notification permission, and routing of
 /// incoming messages to the correct destination in the app.
@@ -38,7 +39,9 @@ class FCMService {
       FlutterLocalNotificationsPlugin();
 
   void Function(String jobId)? _onNotificationTap;
+  Future<void> Function(String? notificationId, String? jobId)? _onMarkNotificationRead;
   String? _pendingTapPayload;
+  ({String? notificationId, String? jobId})? _pendingMarkReadTarget;
   String? _lastDispatchedPayload;
   DateTime? _lastDispatchedAt;
 
@@ -55,6 +58,20 @@ class FCMService {
     }
   }
 
+  /// Callback invoked when a push notification should be marked read in the backend.
+  Future<void> Function(String? notificationId, String? jobId)? get onMarkNotificationRead =>
+      _onMarkNotificationRead;
+
+  set onMarkNotificationRead(
+      Future<void> Function(String? notificationId, String? jobId)? handler) {
+    _onMarkNotificationRead = handler;
+    if (handler != null && _pendingMarkReadTarget != null) {
+      final pending = _pendingMarkReadTarget!;
+      _pendingMarkReadTarget = null;
+      unawaited(handler(pending.notificationId, pending.jobId));
+    }
+  }
+
   /// Resolves the navigation payload string from raw FCM or local notification data maps.
   @visibleForTesting
   String? resolveNotificationPayload(Map<String, dynamic> data) {
@@ -63,15 +80,42 @@ class FCMService {
       return null;
     }
     final String? type = data['type']?.toString().trim();
-    if (type == 'tailor_complete' || type == 'application_ready') {
+    if (type == 'tailor_complete' ||
+        type == 'tailor_completed' ||
+        type == 'application_ready') {
       return 'tailor:$rawJobId';
     }
     return rawJobId;
   }
 
-  /// Queues or dispatches a notification payload safely even during cold-start before UI mount.
+  /// Extracts backend mark-as-read identifiers from raw FCM or local notification data.
   @visibleForTesting
-  void handleNotificationData(Map<String, dynamic> data) {
+  ({String? notificationId, String? jobId}) extractMarkReadTarget(Map<String, dynamic> data) {
+    final rawNotificationId =
+        (data['notification_id'] ?? data['notificationId'])?.toString().trim();
+    final rawJobId = (data['job_id'] ?? data['jobId'])?.toString().trim();
+    return (
+      notificationId:
+          rawNotificationId != null && rawNotificationId.isNotEmpty ? rawNotificationId : null,
+      jobId: rawJobId != null && rawJobId.isNotEmpty ? rawJobId : null,
+    );
+  }
+
+  /// Marks the notification read and optionally navigates to its target screen.
+  @visibleForTesting
+  void handleNotificationData(Map<String, dynamic> data, {bool markReadOnly = false}) {
+    final markTarget = extractMarkReadTarget(data);
+    if (markTarget.notificationId != null || markTarget.jobId != null) {
+      final markHandler = _onMarkNotificationRead;
+      if (markHandler == null) {
+        _pendingMarkReadTarget = markTarget;
+      } else {
+        unawaited(markHandler(markTarget.notificationId, markTarget.jobId));
+      }
+    }
+
+    if (markReadOnly) return;
+
     final payload = resolveNotificationPayload(data);
     if (payload == null) return;
     final handler = _onNotificationTap;
@@ -179,6 +223,14 @@ class FCMService {
           playSound: true,
           enableVibration: true,
           visibility: NotificationVisibility.public,
+          actions: const <AndroidNotificationAction>[
+            AndroidNotificationAction(
+              _markAsReadActionId,
+              'Mark as read',
+              showsUserInterface: false,
+              cancelNotification: true,
+            ),
+          ],
         ),
       ),
       payload: jsonEncode(message.data),
@@ -191,12 +243,13 @@ class FCMService {
 
   void _onLocalNotificationTap(NotificationResponse response) {
     if (response.payload == null || response.payload!.trim().isEmpty) return;
+    final bool markReadOnly = response.actionId == _markAsReadActionId;
     try {
       final decoded = jsonDecode(response.payload!);
       if (decoded is Map<String, dynamic>) {
-        handleNotificationData(decoded);
+        handleNotificationData(decoded, markReadOnly: markReadOnly);
       } else if (decoded is Map) {
-        handleNotificationData(Map<String, dynamic>.from(decoded));
+        handleNotificationData(Map<String, dynamic>.from(decoded), markReadOnly: markReadOnly);
       }
     } catch (_) {}
   }

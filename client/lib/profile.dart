@@ -785,7 +785,10 @@ class _ProfilePageState extends State<ProfilePage> {
           const SizedBox(height: 16),
           _buildPrefRowItem("AI Matcher", "${aiEnabled ? "Active" : "Paused"} ($strictness • $minCutoff%+ cutoff)"),
           const Divider(height: 24, color: AppColors.outlineVariant),
-          _buildPrefRowItem("Custom Prompt", customPrompt.isEmpty ? "Not configured" : customPrompt),
+          _buildPrefRowItem(
+            "Custom Prompt",
+            customPrompt.isEmpty ? "Not configured" : "Configured (edit in Preferences)",
+          ),
           const Divider(height: 24, color: AppColors.outlineVariant),
           _buildPrefRowItem("Target Roles", rolesText),
           const Divider(height: 24, color: AppColors.outlineVariant),
