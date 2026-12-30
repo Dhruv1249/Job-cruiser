@@ -26,11 +26,21 @@ from config import (
     INGEST_API_KEY,
     USER_AGENT,
     PROXIES,
+    WORKDAY_MAX_CONCURRENCY,
+    WORKDAY_BOARD_TIMEOUT_SECONDS,
+    WORKDAY_REQUEST_TIMEOUT_SECONDS,
+    WORKDAY_DETAIL_TIMEOUT_SECONDS,
+    WORKDAY_RETRY_TOTAL,
+    WORKDAY_RETRY_DELAY_SECONDS,
+    WORKDAY_RETRY_BACKOFF_MAX_SECONDS,
+    WORKDAY_PACE_DELAY_SECONDS,
+    WORKDAY_RESULTS_WANTED,
 )
 
 from jobspy import scrape_jobs
 from jobspy.model import DescriptionFormat, Site
 from jobspy.oracle_cloud import OracleCloud
+from jobspy.workday import Workday
 from jobspy.model import ScraperInput
 
 IS_VERBOSE = (
@@ -276,7 +286,7 @@ PROXY_REQUIRED_SITES = {
 }
 
 LINKEDIN_QUERY_LOCK = threading.Lock()
-WORKDAY_RATE_LIMIT_SEMAPHORE = threading.Semaphore(2)
+WORKDAY_RATE_LIMIT_SEMAPHORE = threading.Semaphore(max(1, WORKDAY_MAX_CONCURRENCY))
 MICROSOFT_RATE_LIMIT_SEMAPHORE = threading.Semaphore(2)
 
 ATS_DETECTION_PATTERNS = [
@@ -984,17 +994,33 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
     extracted_jobs = []
     execution_status = "failed"
     
+    def do_workday_scrape():
+        with WORKDAY_RATE_LIMIT_SEMAPHORE:
+            workday_scraper = Workday(
+                user_agent=USER_AGENT,
+                request_timeout=WORKDAY_REQUEST_TIMEOUT_SECONDS,
+                detail_timeout=WORKDAY_DETAIL_TIMEOUT_SECONDS,
+                max_duration_seconds=WORKDAY_BOARD_TIMEOUT_SECONDS,
+                respect_retry_after_header=False,
+                retry_total=WORKDAY_RETRY_TOTAL,
+                retry_delay=WORKDAY_RETRY_DELAY_SECONDS,
+                retry_backoff_max=WORKDAY_RETRY_BACKOFF_MAX_SECONDS,
+                location_filter=lambda location_text, is_remote_flag: is_location_in_scope(
+                    location_text,
+                    is_remote_flag,
+                ),
+            )
+            scraper_input = ScraperInput(
+                site_type=[Site.WORKDAY],
+                search_term=company_slug,
+                results_wanted=WORKDAY_RESULTS_WANTED,
+                request_timeout=WORKDAY_REQUEST_TIMEOUT_SECONDS,
+            )
+            job_response = workday_scraper.scrape(scraper_input)
+            time.sleep(WORKDAY_PACE_DELAY_SECONDS)
+            return job_response
+
     def do_scrape():
-        if platform_name.lower() == Site.WORKDAY.value:
-            with WORKDAY_RATE_LIMIT_SEMAPHORE:
-                result = scrape_jobs(
-                    site_name=[platform_name],
-                    search_term=company_slug,
-                    results_wanted=100,
-                    verbose=2 if IS_VERBOSE else 1,
-                )
-                time.sleep(0.4)
-                return result
         return scrape_jobs(
             site_name=[platform_name],
             search_term=company_slug,
@@ -1003,13 +1029,14 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
         )
 
     try:
-        scraped_dataframe = retry_with_backoff(do_scrape, 3, 5, f"[{platform_name}:{company_slug}]")
         raw_count = 0
-        if scraped_dataframe is not None and not scraped_dataframe.empty:
-            raw_count = len(scraped_dataframe)
-            for job_row in scraped_dataframe.itertuples():
-                normalized_post = normalize_job_post(job_row, platform_name, company_slug)
-                is_remote_flag = getattr(job_row, "is_remote", False) or "remote" in normalized_post["location"].lower()
+        if platform_name.lower() == Site.WORKDAY.value:
+            workday_response = do_workday_scrape()
+            workday_posts = workday_response.jobs if workday_response and workday_response.jobs else []
+            raw_count = len(workday_posts)
+            for job_post in workday_posts:
+                normalized_post = normalize_job_post(job_post, platform_name, company_slug)
+                is_remote_flag = getattr(job_post, "is_remote", False) or "remote" in normalized_post["location"].lower()
                 if is_location_in_scope(
                     normalized_post["location"],
                     is_remote_flag,
@@ -1018,14 +1045,29 @@ def process_company(company_slug: str, platform_name: str, run_id: str | None = 
                     extracted_jobs.append(normalized_post)
                 else:
                     logger.debug(f"[{platform_name}:{company_slug}] Filtered out '{normalized_post['title']}' at '{normalized_post['location']}' (not in scope)")
-        
+        else:
+            scraped_dataframe = retry_with_backoff(do_scrape, 3, 5, f"[{platform_name}:{company_slug}]")
+            if scraped_dataframe is not None and not scraped_dataframe.empty:
+                raw_count = len(scraped_dataframe)
+                for job_row in scraped_dataframe.itertuples():
+                    normalized_post = normalize_job_post(job_row, platform_name, company_slug)
+                    is_remote_flag = getattr(job_row, "is_remote", False) or "remote" in normalized_post["location"].lower()
+                    if is_location_in_scope(
+                        normalized_post["location"],
+                        is_remote_flag,
+                        normalized_post.get("raw_description", ""),
+                    ):
+                        extracted_jobs.append(normalized_post)
+                    else:
+                        logger.debug(f"[{platform_name}:{company_slug}] Filtered out '{normalized_post['title']}' at '{normalized_post['location']}' (not in scope)")
+
         execution_status = "success"
         elapsed = time.time() - start_time
         logger.info(f"[{platform_name}:{company_slug}] Scraped {raw_count} raw → {len(extracted_jobs)} in-scope jobs in {elapsed:.1f}s")
         if extracted_jobs and run_id:
             stream_ingest_jobs(extracted_jobs, run_id)
     except Exception as e:
-        logger.error(f"[{platform_name}:{company_slug}] All 3 attempts failed, skipping.")
+        logger.error(f"[{platform_name}:{company_slug}] Scrape failed, skipping: {type(e).__name__}: {e}")
 
     return {
         "company": company_slug,

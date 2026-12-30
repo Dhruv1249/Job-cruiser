@@ -202,6 +202,7 @@ func main() {
 	retentionService.StartBackgroundRetentionScheduler(context.Background())
 	matchedJobsHandler.StartMatchedStatsRefresher(context.Background())
 	adminHandler.StartScraperStatsRefresher(context.Background())
+	ingestHandler.StartLongRunAlertMonitor(backgroundContext)
 
 	webRouter := gin.Default()
 	webRouter.Use(middleware.CORSMiddleware())

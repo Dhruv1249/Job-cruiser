@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/handlers"
 	"github.com/Dhruv1249/Job-cruiser/backend/utils"
@@ -309,6 +310,101 @@ func TestEvaluateLinkedInEnrichmentAlertThresholds(t *testing.T) {
 				t.Fatalf("expected non-empty alert title and message when alert fires")
 			}
 		})
+	}
+}
+
+func TestEvaluateLongRunningScraperAlert(t *testing.T) {
+	baseTime := time.Date(2026, 12, 28, 21, 0, 0, 0, time.UTC)
+	testCases := []struct {
+		name        string
+		runID       string
+		elapsed     time.Duration
+		threshold   time.Duration
+		jobsAdded   int
+		expectAlert bool
+	}{
+		{
+			name:        "run below 6h threshold does not alert",
+			runID:       "run-short",
+			elapsed:     5*time.Hour + 59*time.Minute,
+			threshold:   6 * time.Hour,
+			jobsAdded:   1200,
+			expectAlert: false,
+		},
+		{
+			name:        "run exactly at 6h threshold triggers alert",
+			runID:       "run-boundary",
+			elapsed:     6 * time.Hour,
+			threshold:   6 * time.Hour,
+			jobsAdded:   1500,
+			expectAlert: true,
+		},
+		{
+			name:        "run stuck over 33h triggers alert",
+			runID:       "run-stuck",
+			elapsed:     33*time.Hour + 22*time.Minute,
+			threshold:   6 * time.Hour,
+			jobsAdded:   2370,
+			expectAlert: true,
+		},
+		{
+			name:        "disabled non-positive threshold does not alert",
+			runID:       "run-disabled",
+			elapsed:     24 * time.Hour,
+			threshold:   0,
+			jobsAdded:   100,
+			expectAlert: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			shouldAlert, title, message := handlers.EvaluateLongRunningScraperAlert(
+				testCase.runID,
+				baseTime,
+				baseTime.Add(testCase.elapsed),
+				testCase.threshold,
+				testCase.jobsAdded,
+			)
+			if shouldAlert != testCase.expectAlert {
+				t.Fatalf("EvaluateLongRunningScraperAlert() = %v, want %v", shouldAlert, testCase.expectAlert)
+			}
+			if shouldAlert && (title == "" || message == "") {
+				t.Fatalf("expected non-empty alert title and message when alert fires")
+			}
+			if shouldAlert && !strings.Contains(message, testCase.runID) {
+				t.Fatalf("expected alert message to include runID %q, got %q", testCase.runID, message)
+			}
+		})
+	}
+}
+
+func TestResolveLongRunAlertConfiguration(t *testing.T) {
+	t.Setenv("SCRAPER_LONG_RUN_ALERT_HOURS", "")
+	t.Setenv("SCRAPER_LONG_RUN_CHECK_INTERVAL_MINUTES", "")
+	if got := handlers.ResolveLongRunAlertThreshold(); got != 6*time.Hour {
+		t.Fatalf("default threshold = %v, want 6h", got)
+	}
+	if got := handlers.ResolveLongRunAlertInterval(); got != 5*time.Minute {
+		t.Fatalf("default interval = %v, want 5m", got)
+	}
+
+	t.Setenv("SCRAPER_LONG_RUN_ALERT_HOURS", "8.5")
+	t.Setenv("SCRAPER_LONG_RUN_CHECK_INTERVAL_MINUTES", "10")
+	if got := handlers.ResolveLongRunAlertThreshold(); got != 510*time.Minute {
+		t.Fatalf("override threshold = %v, want 8h30m", got)
+	}
+	if got := handlers.ResolveLongRunAlertInterval(); got != 10*time.Minute {
+		t.Fatalf("override interval = %v, want 10m", got)
+	}
+
+	t.Setenv("SCRAPER_LONG_RUN_ALERT_HOURS", "-2")
+	t.Setenv("SCRAPER_LONG_RUN_CHECK_INTERVAL_MINUTES", "invalid")
+	if got := handlers.ResolveLongRunAlertThreshold(); got != 6*time.Hour {
+		t.Fatalf("invalid threshold fallback = %v, want 6h", got)
+	}
+	if got := handlers.ResolveLongRunAlertInterval(); got != 5*time.Minute {
+		t.Fatalf("invalid interval fallback = %v, want 5m", got)
 	}
 }
 

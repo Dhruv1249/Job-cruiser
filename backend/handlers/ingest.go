@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Dhruv1249/Job-cruiser/backend/services"
 	"github.com/Dhruv1249/Job-cruiser/backend/utils"
@@ -1319,6 +1320,13 @@ func (h *IngestHandler) checkLinkedInEnrichmentHealthAndAlert(runID string) {
 	}
 
 	log.Printf("[IngestHandler] %s: %s", title, message)
+	h.dispatchAdminAlert(ctx, title, message)
+}
+
+func (h *IngestHandler) dispatchAdminAlert(ctx context.Context, title string, message string) {
+	if h.DB == nil {
+		return
+	}
 	masterAdminEmail := os.Getenv("MASTER_ADMIN_EMAIL")
 	_, _ = h.DB.Exec(ctx, `
 		INSERT INTO notifications (user_id, title, message, is_read)
@@ -1352,6 +1360,147 @@ func (h *IngestHandler) checkLinkedInEnrichmentHealthAndAlert(runID string) {
 			}
 		}
 	}
+}
+
+const (
+	defaultScraperLongRunAlertHours         = 6.0
+	defaultScraperLongRunCheckIntervalMins  = 5.0
+)
+
+/*
+ResolveLongRunAlertThreshold returns the configured elapsed duration after which an active scraper run triggers an admin alert.
+*/
+func ResolveLongRunAlertThreshold() time.Duration {
+	rawValue := strings.TrimSpace(os.Getenv("SCRAPER_LONG_RUN_ALERT_HOURS"))
+	if rawValue == "" {
+		return time.Duration(defaultScraperLongRunAlertHours * float64(time.Hour))
+	}
+	parsedHours, parseErr := strconv.ParseFloat(rawValue, 64)
+	if parseErr != nil || parsedHours <= 0 {
+		return time.Duration(defaultScraperLongRunAlertHours * float64(time.Hour))
+	}
+	return time.Duration(parsedHours * float64(time.Hour))
+}
+
+/*
+ResolveLongRunAlertInterval returns the polling interval for checking active scraper runs against the long-run alert threshold.
+*/
+func ResolveLongRunAlertInterval() time.Duration {
+	rawValue := strings.TrimSpace(os.Getenv("SCRAPER_LONG_RUN_CHECK_INTERVAL_MINUTES"))
+	if rawValue == "" {
+		return time.Duration(defaultScraperLongRunCheckIntervalMins * float64(time.Minute))
+	}
+	parsedMinutes, parseErr := strconv.ParseFloat(rawValue, 64)
+	if parseErr != nil || parsedMinutes <= 0 {
+		return time.Duration(defaultScraperLongRunCheckIntervalMins * float64(time.Minute))
+	}
+	return time.Duration(parsedMinutes * float64(time.Minute))
+}
+
+/*
+EvaluateLongRunningScraperAlert determines whether an active scraper run has exceeded the allowed duration threshold.
+*/
+func EvaluateLongRunningScraperAlert(runID string, startedAt time.Time, now time.Time, threshold time.Duration, jobsAdded int) (bool, string, string) {
+	if threshold <= 0 || strings.TrimSpace(runID) == "" {
+		return false, "", ""
+	}
+	elapsed := now.Sub(startedAt)
+	if elapsed < threshold {
+		return false, "", ""
+	}
+	elapsedHours := int(elapsed / time.Hour)
+	elapsedMinutes := int((elapsed % time.Hour) / time.Minute)
+	thresholdHours := threshold.Hours()
+	title := fmt.Sprintf("Alert: Scraper Run Exceeded %.0fh", thresholdHours)
+	message := fmt.Sprintf(
+		"Scraper run %s has been running for %dh %dm (threshold %.1fh) with %d jobs added so far. Check jobcruiser-scraper.service logs on the OCI VM.",
+		runID, elapsedHours, elapsedMinutes, thresholdHours, jobsAdded,
+	)
+	return true, title, message
+}
+
+/*
+CheckLongRunningScraperRuns inspects active scraper_runs rows and sends a single admin alert per run exceeding the threshold.
+*/
+func (h *IngestHandler) CheckLongRunningScraperRuns(ctx context.Context) {
+	if h.DB == nil {
+		return
+	}
+	threshold := ResolveLongRunAlertThreshold()
+	if threshold <= 0 {
+		return
+	}
+	thresholdSeconds := int64(threshold.Seconds())
+	rows, queryErr := h.DB.Query(ctx, `
+		SELECT id::text,
+		       EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - started_at))::bigint,
+		       COALESCE(jobs_added, 0)
+		FROM scraper_runs
+		WHERE status = 'running'
+		  AND finished_at IS NULL
+		  AND long_run_alert_sent_at IS NULL
+		  AND started_at <= CURRENT_TIMESTAMP - ($1::bigint * INTERVAL '1 second')
+		ORDER BY started_at ASC;
+	`, thresholdSeconds)
+	if queryErr != nil {
+		log.Printf("[IngestHandler] Failed to query long-running scraper runs: %v", queryErr)
+		return
+	}
+	type overdueRun struct {
+		runID          string
+		elapsedSeconds int64
+		jobsAdded      int
+	}
+	var overdueRuns []overdueRun
+	for rows.Next() {
+		var candidate overdueRun
+		if scanErr := rows.Scan(&candidate.runID, &candidate.elapsedSeconds, &candidate.jobsAdded); scanErr == nil {
+			overdueRuns = append(overdueRuns, candidate)
+		}
+	}
+	rows.Close()
+
+	now := time.Now()
+	for _, run := range overdueRuns {
+		claimTag, updateErr := h.DB.Exec(ctx, `
+			UPDATE scraper_runs
+			SET long_run_alert_sent_at = CURRENT_TIMESTAMP
+			WHERE id = $1::uuid
+			  AND long_run_alert_sent_at IS NULL;
+		`, run.runID)
+		if updateErr != nil || claimTag.RowsAffected() == 0 {
+			continue
+		}
+		elapsedStartedAt := now.Add(-time.Duration(run.elapsedSeconds) * time.Second)
+		shouldAlert, title, message := EvaluateLongRunningScraperAlert(run.runID, elapsedStartedAt, now, threshold, run.jobsAdded)
+		if shouldAlert {
+			log.Printf("[IngestHandler] %s: %s", title, message)
+			h.dispatchAdminAlert(ctx, title, message)
+		}
+	}
+}
+
+/*
+StartLongRunAlertMonitor runs a background loop checking active scraper runs against SCRAPER_LONG_RUN_ALERT_HOURS.
+*/
+func (h *IngestHandler) StartLongRunAlertMonitor(ctx context.Context) {
+	if h.DB == nil {
+		return
+	}
+	checkInterval := ResolveLongRunAlertInterval()
+	go func() {
+		h.CheckLongRunningScraperRuns(ctx)
+		ticker := time.NewTicker(checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				h.CheckLongRunningScraperRuns(ctx)
+			}
+		}
+	}()
 }
 
 /*

@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/models/scraper_telemetry_models.dart';
@@ -406,10 +407,11 @@ void main() {
       );
 
       expect(find.text('AI Model API Calls & Error Codes'), findsOneWidget);
+      expect(find.byType(LineChart), findsOneWidget);
       expect(find.text('44'), findsOneWidget);
       expect(find.text('5'), findsOneWidget);
-      expect(find.text('2026-12-20'), findsOneWidget);
-      expect(find.text('gemini-3.5-flash-lite'), findsOneWidget);
+      expect(find.text('2026-12-20'), findsWidgets);
+      expect(find.text('gemini-3.5-flash-lite'), findsWidgets);
       expect(find.text('429 ×2'), findsOneWidget);
       expect(find.text('TIMEOUT ×3'), findsOneWidget);
 
@@ -418,6 +420,114 @@ void main() {
 
       expect(find.text('890 calls'), findsOneWidget);
       expect(find.text('503 ×20'), findsOneWidget);
+    });
+
+    testWidgets('AiApiTelemetryCard plots arbitrary future models dynamically without stacking all days', (tester) async {
+      const dynamicTelemetry = AiApiTelemetrySummary(
+        totalCallsToday: 120,
+        totalErrorsToday: 3,
+        totalCalls7d: 480,
+        totalCalls30d: 480,
+        dailySummary: [
+          AiDailyApiUsage(
+            date: '2026-12-30',
+            totalCalls: 120,
+            successCalls: 117,
+            failedCalls: 3,
+            models: [
+              AiModelDailyUsage(
+                provider: 'anthropic',
+                modelName: 'claude-sonnet-4',
+                totalCalls: 70,
+                successCalls: 68,
+                failedCalls: 2,
+                errorCodes: [
+                  AiApiErrorCodeStat(errorCode: '529', count: 2, lastErrorMessage: 'overloaded'),
+                ],
+              ),
+              AiModelDailyUsage(
+                provider: 'openai',
+                modelName: 'gpt-5-mini',
+                totalCalls: 50,
+                successCalls: 49,
+                failedCalls: 1,
+                errorCodes: [
+                  AiApiErrorCodeStat(errorCode: '429', count: 1, lastErrorMessage: 'rate limit'),
+                ],
+              ),
+            ],
+          ),
+          AiDailyApiUsage(
+            date: '2026-12-29',
+            totalCalls: 95,
+            successCalls: 90,
+            failedCalls: 5,
+            models: [
+              AiModelDailyUsage(
+                provider: 'groq',
+                modelName: 'llama-4-scout',
+                totalCalls: 95,
+                successCalls: 90,
+                failedCalls: 5,
+                errorCodes: [
+                  AiApiErrorCodeStat(errorCode: '502', count: 5, lastErrorMessage: 'bad gateway'),
+                ],
+              ),
+            ],
+          ),
+        ],
+        modelTotals: [
+          AiModelDailyUsage(
+            provider: 'groq',
+            modelName: 'llama-4-scout',
+            totalCalls: 95,
+            successCalls: 90,
+            failedCalls: 5,
+          ),
+          AiModelDailyUsage(
+            provider: 'anthropic',
+            modelName: 'claude-sonnet-4',
+            totalCalls: 70,
+            successCalls: 68,
+            failedCalls: 2,
+          ),
+          AiModelDailyUsage(
+            provider: 'openai',
+            modelName: 'gpt-5-mini',
+            totalCalls: 50,
+            successCalls: 49,
+            failedCalls: 1,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AiApiTelemetryCard(telemetry: dynamicTelemetry),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byType(LineChart), findsOneWidget);
+      expect(find.text('529 ×2'), findsOneWidget);
+      expect(find.text('502 ×5'), findsNothing);
+      expect(find.text('claude-sonnet-4'), findsWidgets);
+      expect(find.text('gpt-5-mini'), findsWidgets);
+      expect(find.text('llama-4-scout'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Previous day'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('502 ×5'), findsOneWidget);
+      expect(find.text('529 ×2'), findsNothing);
+
+      await tester.tap(find.text('Errors'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LineChart), findsOneWidget);
     });
 
     testWidgets('LinkedInJdHealthCard highlights failing JD extraction state', (WidgetTester tester) async {

@@ -361,6 +361,7 @@ var schemaQueries = []string{
 	`ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;`,
 	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS country TEXT DEFAULT '';`,
 	`ALTER TABLE scraper_runs ADD COLUMN IF NOT EXISTS companies_hit JSONB DEFAULT '[]'::jsonb;`,
+	`ALTER TABLE scraper_runs ADD COLUMN IF NOT EXISTS long_run_alert_sent_at TIMESTAMP;`,
 	`ALTER TABLE users ADD COLUMN IF NOT EXISTS fcm_token TEXT;`,
 	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS research_patents JSONB DEFAULT '[]'::jsonb;`,
 	`ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS open_source_contributions JSONB DEFAULT '[]'::jsonb;`,
